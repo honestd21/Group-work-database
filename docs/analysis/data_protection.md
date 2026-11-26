@@ -65,7 +65,7 @@ LEFT JOIN ref_dictionary o ON o.ref_id = c.occupation_ref_id;
 
 ### 1.4. Проверка порога k = 5
 
-Квазиидентификаторы: `gender`, `age_group`, `education_ref_id`, `family_status_ref_id`, `occupation_group`, `children_group`. Проверка выполняется администратором при выпуске представления и после крупных загрузок:
+Квазиидентификаторы: `gender`, `age_group`, `education_ref_id`, `family_status_ref_id`, `occupation_group`, `children_group`. Проверка выполняется при выпуске представления и после крупных загрузок под ролью `schema_owner` (у администратора прямого доступа к данным нет):
 
 ```sql
 SELECT gender, age_group, education_ref_id, family_status_ref_id,

@@ -1,6 +1,6 @@
 -- =====================================================================
 -- schema.sql: DDL базы данных потребительского кредитования (Home Credit)
--- СУБД: PostgreSQL 14+ (проверено на 16)
+-- СУБД: PostgreSQL 16+
 -- 13 таблиц, 5 групп: клиент, заявка и договор, кредитная история,
 -- платежи, служебные.
 --
@@ -11,20 +11,21 @@
 -- Пометка «синт.» в комментариях: в датасете поля нет, значение генерируется
 -- (docs/synthetic_data.md).
 --
--- Все объекты создаются в схеме public. Права на таблицы выдаются в roles.sql,
--- триггеры и функции находятся в triggers_functions.sql.
+-- Все объекты создаются в схеме credit. Права на таблицы и владелец объектов
+-- назначаются в roles.sql, триггеры и функции находятся в triggers_functions.sql.
 --
 -- Запуск: psql -U <user> -d <db> -f sql/schema.sql
 -- =====================================================================
 
 -- Пересоздание с нуля (раскомментировать при повторном запуске на пустой
 -- учебной базе; удалит все данные).
--- DROP TABLE IF EXISTS installments_payments, guarantor, collateral,
---     loan_contract, application_housing, application, previous_application,
---     bureau, client_financials, client_personal, client, audit_log,
---     ref_dictionary CASCADE;
+-- DROP SCHEMA IF EXISTS credit CASCADE;
 
 BEGIN;
+
+-- Схема проекта: все таблицы, индексы и комментарии ниже создаются в ней.
+CREATE SCHEMA IF NOT EXISTS credit;
+SET search_path = credit;
 
 -- =====================================================================
 -- 1. СЛУЖЕБНЫЕ ТАБЛИЦЫ
@@ -53,13 +54,15 @@ CREATE TABLE ref_dictionary (
 -- Связей с другими таблицами нет намеренно: журнал должен сохраняться,
 -- даже если запись в основной таблице удалена.
 -- Содержит копии строк таблиц с ПДн и коммерческой тайной.
+-- db_user: session_user (кто вошёл в систему). В SECURITY DEFINER-функции
+-- current_user равен владельцу схемы, поэтому он здесь не подходит.
 -- ---------------------------------------------------------------------
 CREATE TABLE audit_log (
     audit_id    BIGINT GENERATED ALWAYS AS IDENTITY,
     table_name  VARCHAR(63)  NOT NULL,
     operation   VARCHAR(6)   NOT NULL,
     record_pk   TEXT,
-    db_user     VARCHAR(63)  NOT NULL DEFAULT current_user,
+    db_user     VARCHAR(63)  NOT NULL DEFAULT session_user,
     changed_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
     old_data    JSONB,
     new_data    JSONB,
@@ -465,6 +468,6 @@ COMMENT ON TABLE application_housing  IS 'Нормированные харак�
 COMMENT ON TABLE previous_application IS 'Коммерческая тайна: статусы и причины отказов, даты решений, суммы прошлых заявок';
 COMMENT ON TABLE bureau               IS 'Коммерческая тайна: кредитная история клиента в других организациях (218-ФЗ)';
 COMMENT ON TABLE installments_payments IS 'Коммерческая тайна: графики и факт платежей по прошлым кредитам и текущим договорам';
-COMMENT ON TABLE audit_log          IS 'Журнал аудита; old_data/new_data содержат копии строк с ПДн и коммерческой тайной, доступ только администратору БД и службе безопасности';
+COMMENT ON TABLE audit_log          IS 'Журнал аудита; old_data/new_data содержат копии строк с ПДн и коммерческой тайной, доступ только у security_officer';
 
 COMMIT;

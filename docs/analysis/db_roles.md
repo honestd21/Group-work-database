@@ -1,8 +1,8 @@
 # Этап 2.4. Проект ролей PostgreSQL
 
-Раздел переводит матрицу доступа (этап 2.2) и требования к защите (этап 2.3) в роли и привилегии PostgreSQL. Каждая ячейка матрицы здесь превращается в `GRANT` или в отсутствие `GRANT`. Готовые команды будут в `sql/roles.sql`. Рассчитано на PostgreSQL 16 и выше (управление членством в ролях в 16-й версии устроено иначе, чем в более ранних).
+Раздел переводит матрицу доступа (этап 2.2) и требования к защите (этап 2.3) в роли и привилегии PostgreSQL. Каждая ячейка матрицы здесь превращается в `GRANT` или в отсутствие `GRANT`. Готовые команды будут в `sql/roles.sql`. Рассчитано на PostgreSQL 16+ (параметры `INHERIT` и `SET` в команде `GRANT` для членства в ролях появились в 16-й версии).
 
-Объекты находятся в схеме `credit` (если в `schema.sql` используется другая схема, имя заменяется).
+Объекты находятся в схеме `credit` (как в `schema.sql`).
 
 ---
 
@@ -20,7 +20,7 @@
 | `security_officer` | групповая | нет | чтение журнала аудита |
 | `schema_owner` | служебная | нет | владелец схемы, таблиц, представлений и функций |
 | `backup_service` | служебная | да | создание резервных копий |
-| `job_service` | служебная | да | плановые задачи: удаление по сроку, приём платежей |
+| `job_service` | служебная | да | плановые задачи: удаление по сроку, приём платежей, обновление витрины |
 
 Всего 9 ролей (требование задания: не менее 3). Пример личных учётных записей: `manager_user` (в группе `credit_manager`), `analyst_user` (в `data_analyst`), `admin_user` (в `db_admin`).
 
@@ -34,6 +34,7 @@
 | Схема `credit` | `USAGE` | шесть групповых ролей, служебные роли | без `USAGE` таблицы схемы недоступны, даже если права на них выданы |
 | Схема `credit` | `CREATE` | никому, кроме владельца | пользователи не создают объекты в схеме |
 | Схема `credit` | владелец | `schema_owner` | владелец отделён от администратора и от бизнес-ролей |
+| Путь поиска | `search_path = credit` на уровне базы | | имена объектов без указания схемы разрешаются в `credit` |
 | Новые таблицы | права по умолчанию для `PUBLIC` отозваны | | новый объект не доступен никому, пока права не выданы явно |
 | Функции | `EXECUTE` для `PUBLIC` отозвано | | в PostgreSQL по умолчанию каждая новая функция исполняется любым пользователем |
 
@@ -59,6 +60,7 @@
 | `bureau` | — | S | — | S | — | — |
 | `installments_payments` | — | S | — | S | — | — |
 | `v_payments_current` | — | — | S | — | — | — |
+| `mv_borrower_risk` | — | — | — | S | — | — |
 | `audit_log` | — | — | — | — | — | S |
 
 `DELETE` не выдан ни одной бизнес-роли (БП-5). Единственное исключение: администратор ведёт справочник `ref_dictionary`. `INSERT` в `installments_payments` и в `audit_log` не выдан никому: платежи вносит функция `fn_register_payment`, журнал пишут триггерные функции (БП-4).
@@ -78,14 +80,18 @@
 | `v_client_anon` | представление | `schema_owner` | `data_analyst` (`SELECT`) | обезличенный `client` (этап 2.3) |
 | `v_payments_current` | представление | `schema_owner` | `collector` (`SELECT`) | платежи только по текущим договорам (`contract_id IS NOT NULL`) |
 | `fn_audit_log` | триггерная функция, `SECURITY DEFINER` | `schema_owner` | срабатывает от триггеров, прав на запуск не требует | запись в `audit_log` |
+| `fn_credit_risk_level` | функция, `SECURITY INVOKER` | `schema_owner` | `underwriter` (`EXECUTE`) | уровень кредитного риска заёмщика (HIGH / MEDIUM / LOW) по соотношению долга к выручке |
+| `mv_borrower_risk` | материализованное представление | `schema_owner` | `data_analyst` (`SELECT`) | витрина: заёмщики, финансовые показатели, кредитная нагрузка, уровень риска |
+| `fn_refresh_borrower_risk` | функция, `SECURITY DEFINER` | `schema_owner` | `job_service` (`EXECUTE`) | единственный путь обновить витрину (`REFRESH MATERIALIZED VIEW`) |
 | `fn_register_payment` | функция, `SECURITY DEFINER` | `schema_owner` | `job_service` (`EXECUTE`) | единственный путь добавить платёж |
 | `fn_purge_expired_data` | функция, `SECURITY DEFINER` | `schema_owner` | `job_service` (`EXECUTE`) | единственный путь удалить данные по сроку хранения |
 
-Представления `v_client_anon` и `v_payments_current` создаются в `roles.sql`, функции в `triggers_functions.sql`.
+Представления `v_client_anon` и `v_payments_current` создаются в `roles.sql`, функции в `triggers_functions.sql`, материализованное представление `mv_borrower_risk` в `queries.sql` (Q7).
 
 Как это работает:
 - **Представления** выполняются с правами владельца. Аналитик читает `v_client_anon`, не имея `SELECT` на `client`, а взыскание читает `v_payments_current`, не имея доступа к самой таблице платежей. Представления создаются с `security_barrier = true`, чтобы пользовательские функции в `WHERE` не могли увидеть скрытые строки.
-- **`SECURITY DEFINER`** означает выполнение с правами владельца функции. Благодаря этому у `job_service` нет `INSERT` и `DELETE` на таблицы, но через функции он может выполнить только предусмотренные действия. У каждой такой функции фиксируется `SET search_path = credit, pg_temp`, иначе пользователь может подменить объекты в своём пути поиска.
+- **`SECURITY INVOKER`** (по умолчанию) означает выполнение с правами вызывающего. `fn_credit_risk_level` читает таблицы с данными заёмщика, поэтому она не должна открывать их тем, у кого нет права `SELECT`: функция выдана только андеррайтеру, у которого все нужные права есть.
+- **`SECURITY DEFINER`** означает выполнение с правами владельца функции. Благодаря этому у `job_service` нет `INSERT`, `DELETE` и права на `REFRESH` витрины, но через функции он может выполнить только предусмотренные действия. У каждой такой функции фиксируется `SET search_path = credit, pg_temp`, иначе пользователь может подменить объекты в своём пути поиска.
 - **Кто записан в журнале.** Внутри `SECURITY DEFINER`-функции `current_user` равен владельцу (`schema_owner`), а не сотруднику. Поэтому в `audit_log.db_user` функция `fn_audit_log` записывает `session_user`: это учётная запись, под которой человек вошёл в систему.
 
 ---
@@ -94,7 +100,7 @@
 
 ### 5.1. `schema_owner`
 
-Владеет схемой, таблицами, представлениями и функциями. Войти под ней нельзя. Нужна, чтобы права на объекты были у технической роли, а не у человека и не у бизнес-роли. Именно её права использует `fn_purge_expired_data`, поэтому ни у кого из пользователей нет `DELETE`.
+Владеет схемой, таблицами, представлениями и функциями. Войти под ней нельзя. Нужна, чтобы права на объекты были у технической роли, а не у человека и не у бизнес-роли. Именно её права использует `fn_purge_expired_data`, поэтому ни у кого из пользователей нет `DELETE`. Владельцем таблиц роль становится командой `ALTER TABLE ... OWNER TO schema_owner` (раздел 6): таблицы создаёт `schema.sql`, и без смены владельца они остались бы за тем, кто его запускал.
 
 ### 5.2. `db_admin`
 
@@ -118,7 +124,7 @@
 
 ### 5.4. `job_service`
 
-Вход разрешён. Только `EXECUTE` на `fn_register_payment` и `fn_purge_expired_data`. Прямых прав на таблицы нет.
+Вход разрешён. Только `EXECUTE` на `fn_register_payment`, `fn_purge_expired_data` и `fn_refresh_borrower_risk`. Прямых прав на таблицы нет.
 
 ### 5.5. Ограничения аналитика
 
@@ -147,13 +153,38 @@ CREATE ROLE security_officer  NOLOGIN;
 CREATE ROLE backup_service    LOGIN REPLICATION PASSWORD :'backup_pwd';  -- пароль из переменной
 CREATE ROLE job_service       LOGIN PASSWORD :'job_pwd';
 
+-- Личные учётные записи (примеры) и их группы
+CREATE ROLE manager_user  LOGIN PASSWORD :'manager_pwd';
+CREATE ROLE analyst_user  LOGIN PASSWORD :'analyst_pwd';
+CREATE ROLE admin_user    LOGIN PASSWORD :'admin_pwd';
+GRANT credit_manager TO manager_user;
+GRANT data_analyst   TO analyst_user;
+
 -- 2. База и схема
+ALTER DATABASE credit_db SET search_path = credit;
+SET search_path = credit;
 REVOKE ALL ON DATABASE credit_db FROM PUBLIC;
 GRANT CONNECT ON DATABASE credit_db
     TO credit_manager, underwriter, collector, data_analyst, db_admin,
        security_officer, backup_service, job_service;
 
 ALTER SCHEMA credit OWNER TO schema_owner;
+
+-- Таблицы создал schema.sql, функции triggers_functions.sql: передаём их
+-- владельцу схемы (альтернатива: запускать эти файлы под schema_owner)
+DO $$
+DECLARE r record;
+BEGIN
+    FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'credit' LOOP
+        EXECUTE format('ALTER TABLE credit.%I OWNER TO schema_owner', r.tablename);
+    END LOOP;
+    FOR r IN SELECT p.oid::regprocedure AS fn
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'credit' LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO schema_owner', r.fn);
+    END LOOP;
+END $$;
+
 REVOKE ALL ON SCHEMA credit FROM PUBLIC;
 GRANT USAGE ON SCHEMA credit
     TO credit_manager, underwriter, collector, data_analyst, db_admin,
@@ -163,6 +194,8 @@ ALTER DEFAULT PRIVILEGES FOR ROLE schema_owner IN SCHEMA credit
     REVOKE ALL ON TABLES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE schema_owner
     REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+-- уже созданные функции (из triggers_functions.sql) тоже закрываем
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA credit FROM PUBLIC;
 
 -- 3. Кредитный менеджер
 GRANT SELECT ON ref_dictionary TO credit_manager;
@@ -180,6 +213,7 @@ GRANT SELECT ON ref_dictionary, client, client_financials, application,
       bureau, installments_payments TO underwriter;
 GRANT UPDATE (status_ref_id, interest_rate, term_months)
       ON loan_contract TO underwriter;
+GRANT EXECUTE ON FUNCTION fn_credit_risk_level TO underwriter;
 
 -- 5. Служба взыскания
 GRANT SELECT ON ref_dictionary, v_payments_current TO collector;
@@ -195,6 +229,8 @@ GRANT UPDATE (status_ref_id) ON loan_contract TO collector;
 GRANT SELECT ON ref_dictionary, v_client_anon, client_financials, application,
       application_housing, loan_contract, collateral, previous_application,
       bureau, installments_payments TO data_analyst;
+-- GRANT SELECT ON mv_borrower_risk TO data_analyst выполняется в queries.sql
+-- сразу после создания витрины (Q7)
 
 -- 7. Администратор БД (личная учётная запись admin_user в группе db_admin)
 GRANT SELECT, INSERT, UPDATE, DELETE ON ref_dictionary TO db_admin;
@@ -209,10 +245,11 @@ GRANT schema_owner TO admin_user WITH INHERIT FALSE, SET TRUE;
 -- 8. Служебные роли
 GRANT pg_read_all_data TO backup_service;
 GRANT EXECUTE ON FUNCTION fn_register_payment,
-                          fn_purge_expired_data TO job_service;
+                          fn_purge_expired_data,
+                          fn_refresh_borrower_risk TO job_service;
 ```
 
-Команды 3–8 выполняются владельцем схемы или суперпользователем при развёртывании. Функции создаются в `triggers_functions.sql`, представления в `roles.sql`, и те и другие до выдачи прав на них.
+Команды 3–8 выполняются владельцем схемы или суперпользователем при развёртывании. Функции создаются в `triggers_functions.sql`, представления `v_client_anon` и `v_payments_current` в `roles.sql` под ролью `schema_owner` (`SET ROLE schema_owner; CREATE VIEW ...; RESET ROLE;`), витрина `mv_borrower_risk` в `queries.sql` под `SET ROLE schema_owner`; права на объекты выдаются после их создания (`GRANT` на витрину стоит в `queries.sql` сразу после Q7). Порядок запуска: `schema.sql`, `seed.sql`, `triggers_functions.sql`, `roles.sql`, `queries.sql`.
 
 ---
 
@@ -242,6 +279,8 @@ GRANT EXECUTE ON FUNCTION fn_register_payment,
 | `collector` | `SELECT * FROM loan_contract;` | `permission denied` (нет права на `interest_rate`) |
 | `credit_manager` | `DELETE FROM application;` | `permission denied for table application` |
 | `credit_manager` | `UPDATE application SET target = 1;` | `permission denied for table application` |
+| `data_analyst` | `SELECT fn_credit_risk_level(1);` | `permission denied for function fn_credit_risk_level` |
+| `data_analyst` | `REFRESH MATERIALIZED VIEW mv_borrower_risk;` | `must be owner of materialized view mv_borrower_risk` |
 | `underwriter` | `INSERT INTO installments_payments (...) VALUES (...);` | `permission denied for table installments_payments` |
 | `security_officer` | `SELECT * FROM client;` | `permission denied for table client` |
 | любая бизнес-роль | `INSERT INTO audit_log (...) VALUES (...);` | `permission denied for table audit_log` |
@@ -251,7 +290,8 @@ GRANT EXECUTE ON FUNCTION fn_register_payment,
 
 ## 9. Допущения
 
-1. Схема называется `credit`, база `credit_db`; имена уточняются по `schema.sql`.
+1. Схема называется `credit` (как в `schema.sql`), база `credit_db`.
 2. Приём платежей выполняет `job_service` через `fn_register_payment` (например, по реестру платежей из платёжной системы); отдельной роли кассира в проекте нет.
 3. `backup_service` читает все данные, включая ПДн (раздел 5.3).
-4. Права рассчитаны на PostgreSQL 16 и выше; для более ранних версий схема членства в ролях требует пересмотра.
+4. Права рассчитаны на PostgreSQL 16+; на более ранних версиях команды `GRANT ... WITH INHERIT FALSE, SET FALSE` завершатся ошибкой.
+5. Витрина `mv_borrower_risk` обновляется по расписанию от `job_service`; частота обновления уточняется.

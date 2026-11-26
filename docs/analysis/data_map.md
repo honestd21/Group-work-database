@@ -201,7 +201,7 @@
 | Служебное (триггер) | `audit_log` | `table_name` | `VARCHAR(63)` | loan_contract | Да | Нет | Открытые |
 | Служебное (триггер) | `audit_log` | `operation` | `VARCHAR(6)` | UPDATE | Да | Нет | Открытые |
 | Служебное (триггер) | `audit_log` | `record_pk` | `TEXT` | 1 | Нет | Нет | Открытые |
-| Служебное (`current_user`) | `audit_log` | `db_user` | `VARCHAR(63)` | admin_user | Да | Нет | Открытые |
+| Служебное (`session_user`) | `audit_log` | `db_user` | `VARCHAR(63)` | collector_user | Да | Нет | Открытые |
 | Служебное (`now()`) | `audit_log` | `changed_at` | `TIMESTAMPTZ` | 2026-03-20 14:05:33+03 | Да | Нет | Открытые |
 | Служебное (триггер) | `audit_log` | `old_data` | `JSONB` | {"status_ref_id": 61} | Нет | Нет | Может содержать ПДн и коммерческую тайну (копия строки) |
 | Служебное (триггер) | `audit_log` | `new_data` | `JSONB` | {"status_ref_id": 62} | Нет | Нет | Может содержать ПДн и коммерческую тайну (копия строки) |

@@ -1,6 +1,6 @@
 # Сущности и атрибуты: обзор таблиц
 
-Схема из 13 таблиц построена по датасету Home Credit Default Risk. Названия столбцов и типы согласованы с `schema.sql`. Карта данных (источник, пример значения, категория ПДн): `data_map.md`. Правила генерации синтетики: `docs/synthetic_data.md`.
+Схема из 13 таблиц построена по датасету Home Credit Default Risk. Названия столбцов и типы согласованы с `schema.sql`. Все таблицы находятся в схеме `credit`. Карта данных (источник, пример значения, категория ПДн): `data_map.md`. Правила генерации синтетики: `docs/synthetic_data.md`.
 
 Обозначения в таблицах столбцов: **Обяз.** — столбец `NOT NULL`; **Уник.** — `PK` (первичный ключ) или `UNIQUE`; **Ссылка** — внешний ключ (`FK`) на другую таблицу. Пометка «синт.» означает, что в датасете такого поля нет и значение генерируется.
 
@@ -269,7 +269,7 @@ CONSTRAINT chk_payment_one_parent
 | `table_name` | `VARCHAR(63)` | да | — | — | имя таблицы (максимальная длина идентификатора в PostgreSQL) |
 | `operation` | `VARCHAR(6)` | да | — | — | `CHECK (operation IN ('INSERT','UPDATE','DELETE'))` |
 | `record_pk` | `TEXT` | нет | — | — | значение ключа изменённой записи |
-| `db_user` | `VARCHAR(63)` | да | — | — | `DEFAULT current_user` |
+| `db_user` | `VARCHAR(63)` | да | — | — | `DEFAULT session_user` (логин, под которым сотрудник вошёл в систему) |
 | `changed_at` | `TIMESTAMPTZ` | да | — | — | `DEFAULT now()` |
 | `old_data` | `JSONB` | нет | — | — | состояние до изменения; для `INSERT` пусто |
 | `new_data` | `JSONB` | нет | — | — | состояние после изменения; для `DELETE` пусто; `CHECK (old_data IS NOT NULL OR new_data IS NOT NULL)` |
