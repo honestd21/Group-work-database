@@ -1,386 +1,373 @@
 -- =====================================================================
 -- queries.sql: аналитические запросы и витрина данных (этап 3)
--- СУБД: PostgreSQL 16+ (синтаксис проверен по документации, запуск на
--- тестовой базе нужно выполнить после загрузки seed.sql).
+-- СУБД: PostgreSQL 16+, схема credit
 --
--- Таблицы и столбцы совпадают с sql/schema.sql (13 таблиц).
--- Запросы пишутся без префикса схемы: перед запуском выполнить
---     SET search_path = credit;
+-- 8 пунктов: Q1-Q6 аналитические запросы, Q7 материализованное
+-- представление mv_borrower_risk, Q8 обновление и чтение витрины.
 --
--- Порядок запуска всех файлов: schema.sql, seed.sql, triggers_functions.sql,
--- roles.sql, queries.sql. Q3 использует представление v_client_anon из
--- roles.sql, а Q7 выполняется под ролью schema_owner (см. Q7).
+-- Соответствие заданию:
+--   Q1  CTE + JOIN: ТОП-5 заёмщиков по чистой прибыли за последний год
+--       с суммой непогашенных кредитов                       (обязательный 1)
+--   Q2  подзапрос + оконная функция: договоры с обеспечением < 80 %
+--       суммы кредита                                        (обязательный 2)
+--   Q3  JOIN + GROUP BY: статистика по статусам договоров    (на выбор, 3)
+--   Q4  оконные функции: доля просрочек по платежам текущих договоров
+--   Q5  JOIN + GROUP BY + HAVING: доля target = 1 по обобщённым группам клиентов
+--   Q6  CTE + JOIN + окно: факторы риска (прошлые отказы, просрочки в бюро)
+--   Q7  CREATE MATERIALIZED VIEW mv_borrower_risk            (обязательный 5)
+--   Q8  REFRESH MATERIALIZED VIEW и чтение витрины
 --
--- Состав файла:
---   Q1  CTE + JOIN        ТОП-5 заёмщиков по чистой прибыли и их долг   (обязательный)
---   Q2  подзапрос         договоры с залогом меньше 80 % кредита         (обязательный)
---   Q3  JOIN + GROUP BY   доля проблемных заявок по продукту и образованию (на выбор)
---   Q4  оконные функции   динамика просрочек платежей по месяцам
---   Q5  CTE + JOIN        прошлые отказы и доля проблемных заявок
---   Q6  CTE + окно        портфель договоров по годам выдачи и статусам
---   Q7  MATERIALIZED VIEW витрина «заёмщик: финансы, нагрузка, риск»     (обязательный)
---   Q8  запрос к витрине  распределение заёмщиков по уровням риска
+-- Источники: docs/analysis/tables_overview.md, data_map.md,
+--            data_classification.md, access_matrix.md, db_roles.md,
+--            data_protection.md.
 --
--- Допущения (проверить после генерации данных, см. docs/synthetic_data.md):
---   1. «Последний год» = максимальный fiscal_year в client_financials,
---      а не календарный год запуска: данные синтетические.
---   2. «Непогашенный» кредит = договор с outstanding_amount > 0
---      (коды статусов в ref_dictionary для этого не нужны).
---   3. Значения ref_dictionary берутся по паре (category, code), потому что
---      внешний ключ не проверяет принадлежность ref_id к категории.
---      Код 'Active' в категории credit_active взят из значений датасета
---      (CREDIT_ACTIVE): сверить с seed.sql.
---   4. Пороги уровня риска в Q7 (0.5 и 0.2) должны совпасть с порогами
---      функции расчёта риска из triggers_functions.sql (этап 4).
+-- Порядок запуска проекта: schema.sql, seed.sql, triggers_functions.sql,
+-- roles.sql, queries.sql. Файл запускается суперпользователем: для Q7 нужен
+-- SET ROLE schema_owner, а представление v_client_anon, на котором стоит
+-- витрина, создаётся в roles.sql.
+--
+-- Q1-Q6 и чтение витрины в Q8 написаны так, чтобы работать под ролью
+-- data_analyst (access_matrix.md): таблица client и ПДн не используются,
+-- клиент берётся только через v_client_anon, отчёты по группам идут
+-- с условием HAVING count(*) >= 5 (data_protection.md, п. 1.4). Проверка:
+--   SET ROLE data_analyst;  -- выполнить Q1-Q6, затем RESET ROLE;
+--
+-- Допущения (коды справочника ref_dictionary):
+--   loan_status          : «ожидает утверждения», «действует», «закрыт», «просрочен»
+--                          (db_roles.md, допущение 7);
+--   prev_contract_status : 'Refused' (отказ), значение из NAME_CONTRACT_STATUS;
+--   credit_active        : 'Active' (действующий кредит в бюро), значение из CREDIT_ACTIVE.
+-- Непогашенным считается долг по договорам в статусах «действует» и «просрочен»:
+-- «ожидает утверждения» ещё не выдан, «закрыт» уже погашен.
+-- «Последний год» = максимальный fiscal_year в client_financials (в проекте
+-- хранится один год, 2025: tables_overview.md, п. 2.3).
 -- =====================================================================
 
+SET search_path = credit;
 
 -- =====================================================================
 -- Q1. ТОП-5 заёмщиков по чистой прибыли за последний год
---     и общая сумма их непогашенных кредитов
--- Цель: показать самых прибыльных заёмщиков и долговую нагрузку на них.
--- Приём: CTE, JOIN, агрегат считается до соединения, чтобы строки
--- client_financials не размножались по числу договоров клиента.
--- Таблицы: client_financials, application, loan_contract.
--- Индекс: idx_client_fin_year_profit (fiscal_year, net_profit DESC)
---         подходит под отбор года и сортировку по прибыли с LIMIT.
--- Категория данных: коммерческая тайна; выполняют роли с доступом
---         к client_financials и loan_contract (андеррайтер, аналитик).
+--     и общая сумма их непогашенных кредитов (CTE + JOIN)
+-- Цель: показать самых прибыльных заёмщиков и их текущую долговую нагрузку.
+-- Заёмщик обозначен псевдонимом client_id (ФИО у аналитика нет доступа).
+-- Договоры клиента находятся через application.client_id, поэтому у клиента
+-- может быть несколько договоров. Заёмщик без непогашенных договоров
+-- остаётся в выдаче с нулевым долгом (LEFT JOIN + COALESCE).
+-- Индекс: idx_client_fin_year_profit (fiscal_year, net_profit DESC) даёт
+-- выборку верхних строк за год без полной сортировки.
 -- =====================================================================
-WITH top_profit AS (
+WITH last_year AS (
+    SELECT max(fiscal_year) AS fy
+    FROM client_financials
+),
+top5 AS (
     SELECT f.client_id,
            f.fiscal_year,
+           f.revenue,
            f.net_profit
     FROM client_financials f
-    WHERE f.fiscal_year = (SELECT max(fiscal_year) FROM client_financials)
-    ORDER BY f.net_profit DESC
+    JOIN last_year ly ON ly.fy = f.fiscal_year
+    ORDER BY f.net_profit DESC, f.client_id
     LIMIT 5
 ),
 debt AS (
     SELECT a.client_id,
-           COUNT(*)                   AS open_contracts,
-           SUM(lc.outstanding_amount) AS total_outstanding
-    FROM loan_contract lc
-    JOIN application a ON a.application_id = lc.application_id
-    WHERE lc.outstanding_amount > 0
-      AND a.client_id IN (SELECT client_id FROM top_profit)
+           count(*)                   AS contracts_cnt,
+           sum(lc.outstanding_amount) AS outstanding_total
+    FROM top5 t
+    JOIN application    a  ON a.client_id    = t.client_id
+    JOIN loan_contract  lc ON lc.application_id = a.application_id
+    JOIN ref_dictionary s  ON s.ref_id       = lc.status_ref_id
+                          AND s.category     = 'loan_status'
+    WHERE s.code IN ('действует', 'просрочен')
     GROUP BY a.client_id
 )
 SELECT t.client_id,
        t.fiscal_year,
+       t.revenue,
        t.net_profit,
-       COALESCE(d.open_contracts, 0)    AS open_contracts,
-       COALESCE(d.total_outstanding, 0) AS total_outstanding
-FROM top_profit t
+       COALESCE(d.contracts_cnt, 0)      AS active_contracts_cnt,
+       COALESCE(d.outstanding_total, 0)  AS outstanding_total
+FROM top5 t
 LEFT JOIN debt d ON d.client_id = t.client_id
-ORDER BY t.net_profit DESC;
-
+ORDER BY t.net_profit DESC, t.client_id;
 
 -- =====================================================================
--- Q2. Договоры, у которых стоимость обеспечения меньше 80 % суммы кредита
--- Цель: найти недообеспеченные кредиты для контроля залога.
--- Приём: подзапрос с агрегатом по collateral (у договора может быть
--- несколько объектов залога, их оценки суммируются); LEFT JOIN нужен,
--- чтобы договоры вообще без залога тоже попали в результат
--- (обеспечение = 0, то есть меньше 80 %).
--- Таблицы: loan_contract, collateral.
--- Индекс: idx_collateral_contract_id (при небольшой выборке планировщик
---         может предпочесть полное чтение, это видно в EXPLAIN, этап 7).
--- Категория: коммерческая тайна (условия договора и оценка залога).
+-- Q2. Договоры, где сумма обеспечения меньше 80 % суммы кредита
+--     (подзапрос + оконная функция)
+-- Цель: выявить недообеспеченные кредиты. Договоры без залога тоже попадают
+-- в выборку (обеспечение = 0): норма «не меньше 80 %» описана в
+-- tables_overview.md, п. 2.7; на уровне триггера это не блокируется.
+-- Коррелированный подзапрос суммирует залог по договору (индекс
+-- idx_collateral_contract_id), оконная функция RANK ранжирует договоры
+-- по размеру недостающего обеспечения.
 -- =====================================================================
-SELECT lc.contract_id,
-       lc.contract_number,
-       lc.loan_amount,
-       COALESCE(c.collateral_sum, 0)                                  AS collateral_sum,
-       ROUND(100.0 * COALESCE(c.collateral_sum, 0) / lc.loan_amount, 1) AS coverage_pct
+WITH coverage AS (
+    SELECT lc.contract_id,
+           lc.application_id,
+           lc.contract_number,
+           lc.loan_amount,
+           COALESCE((SELECT sum(c.appraised_value)
+                     FROM collateral c
+                     WHERE c.contract_id = lc.contract_id), 0) AS collateral_total
+    FROM loan_contract lc
+)
+SELECT cv.contract_id,
+       cv.contract_number,
+       cv.loan_amount,
+       cv.collateral_total,
+       round(100.0 * cv.collateral_total / cv.loan_amount, 1)  AS coverage_pct,
+       round(0.8 * cv.loan_amount - cv.collateral_total, 2)    AS shortfall,
+       rank() OVER (ORDER BY 0.8 * cv.loan_amount - cv.collateral_total DESC)
+                                                               AS shortfall_rank
+FROM coverage cv
+WHERE cv.collateral_total < 0.8 * cv.loan_amount
+ORDER BY shortfall_rank, cv.contract_id;
+
+-- =====================================================================
+-- Q3. Статистика по статусам и типам продукта (JOIN + GROUP BY)
+-- Цель: сколько договоров в каждом статусе, на какую сумму выданы, сколько
+-- долга осталось и какова средняя ставка. Отчёт из списка задач аналитика
+-- (access_matrix.md, роль 4). Тип продукта (Cash / Revolving) берётся из
+-- заявки; значения статуса и типа расшифровываются через ref_dictionary.
+-- =====================================================================
+SELECT st.code                                    AS contract_status,
+       ct.code                                    AS product_type,
+       count(*)                                   AS contracts_cnt,
+       sum(lc.loan_amount)                        AS loan_total,
+       sum(lc.outstanding_amount)                 AS outstanding_total,
+       round(100.0 * sum(lc.outstanding_amount)
+                   / sum(lc.loan_amount), 1)      AS outstanding_pct,
+       round(avg(lc.interest_rate), 2)            AS avg_rate,
+       round(avg(lc.term_months), 1)              AS avg_term_months
 FROM loan_contract lc
-LEFT JOIN (
-    SELECT contract_id,
-           SUM(appraised_value) AS collateral_sum
-    FROM collateral
-    GROUP BY contract_id
-) c ON c.contract_id = lc.contract_id
-WHERE COALESCE(c.collateral_sum, 0) < 0.8 * lc.loan_amount
-ORDER BY coverage_pct, lc.loan_amount DESC;
-
+JOIN application    a  ON a.application_id = lc.application_id
+JOIN ref_dictionary st ON st.ref_id        = lc.status_ref_id
+                      AND st.category      = 'loan_status'
+JOIN ref_dictionary ct ON ct.ref_id        = a.contract_type_ref_id
+                      AND ct.category      = 'contract_type'
+GROUP BY st.code, ct.code
+ORDER BY contracts_cnt DESC, st.code, ct.code;
 
 -- =====================================================================
--- Q3. Доля проблемных заявок и средняя сумма кредита
---     по типу продукта и уровню образования
--- Цель: понять, в каких сегментах клиентов выше риск (target = 1).
--- Приём: JOIN с двумя разными категориями справочника, GROUP BY, HAVING.
--- HAVING отсекает малые группы (меньше 100 заявок): это и статистически
--- надёжнее, и соответствует требованию обезличивания (k >= 5, этап 2.3).
--- Таблицы: application, v_client_anon, ref_dictionary (дважды).
--- Категория: образование клиента — косвенный идентификатор, target и суммы —
--- коммерческая тайна. Аналитик читает client только через v_client_anon
--- (в нём есть client_id и education_ref_id), поэтому запрос написан к
--- представлению: результат тот же, и запрос выполняется под основным
--- потребителем, аналитиком. Андеррайтеру v_client_anon не выдаётся: ему
--- достаточно заменить представление на client (прямой SELECT у него есть).
--- =====================================================================
-SELECT ct.code                                        AS contract_type,
-       ed.code                                        AS education,
-       COUNT(*)                                       AS applications,
-       ROUND(AVG(a.amt_credit), 0)                    AS avg_credit,
-       ROUND(100.0 * SUM(a.target) / COUNT(*), 2)     AS problem_rate_pct
-FROM application a
-JOIN v_client_anon c   ON c.client_id = a.client_id
-JOIN ref_dictionary ct ON ct.ref_id = a.contract_type_ref_id
-                      AND ct.category = 'contract_type'
-JOIN ref_dictionary ed ON ed.ref_id = c.education_ref_id
-                      AND ed.category = 'education'
-GROUP BY ct.code, ed.code
-HAVING COUNT(*) >= 100
-ORDER BY problem_rate_pct DESC, applications DESC;
-
-
--- =====================================================================
--- Q4. Динамика просрочек по платежам текущих договоров по месяцам
--- Цель: видеть, растёт ли доля платежей, внесённых после срока, и
--- накопленное число просрочек (контроль службы взыскания).
--- Приём: GROUP BY по месяцу в CTE, затем оконные функции: накопительная
--- сумма и скользящее среднее за 3 месяца.
--- Условие contract_id IS NOT NULL совпадает с условием частичного индекса
--- idx_installments_contract: платежи по прошлым кредитам (датасет)
--- в выборку не входят.
--- Таблица: installments_payments.
--- Категория: коммерческая тайна (графики и факт платежей).
+-- Q4. Доля просрочек по платежам текущих договоров по месяцам
+--     (оконные функции)
+-- Цель: динамика платёжной дисциплины. Платёж считается просроченным,
+-- если внесён позже срока или не внесён к текущей дате; «тяжёлая»
+-- просрочка (> 90 дней) использует то же правило, что fn_refresh_target
+-- при переводе application.target в 1. Оконная функция AVG считает
+-- скользящее среднее доли просрочек за три месяца.
+-- Условие contract_id IS NOT NULL нужно и для частичного индекса
+-- idx_installments_contract: платежи по прошлым кредитам в него не входят.
 -- =====================================================================
 WITH monthly AS (
-    SELECT date_trunc('month', due_date)::date                    AS month,
-           COUNT(*)                                               AS payments,
-           COUNT(*) FILTER (WHERE payment_date > due_date)        AS late_payments
-    FROM installments_payments
-    WHERE contract_id IS NOT NULL
+    SELECT date_trunc('month', p.due_date)::date                       AS due_month,
+           count(*)                                                    AS payments_cnt,
+           count(*) FILTER (WHERE COALESCE(p.payment_date, current_date) > p.due_date)
+                                                                       AS late_cnt,
+           count(*) FILTER (WHERE COALESCE(p.payment_date, current_date) - p.due_date > 90)
+                                                                       AS severe_late_cnt
+    FROM installments_payments p
+    WHERE p.contract_id IS NOT NULL
+      AND p.due_date <= current_date
     GROUP BY 1
 )
-SELECT month,
-       payments,
-       late_payments,
-       ROUND(100.0 * late_payments / payments, 2)                 AS late_pct,
-       SUM(late_payments) OVER (ORDER BY month)                   AS late_cumulative,
-       ROUND(AVG(100.0 * late_payments / payments)
-             OVER (ORDER BY month ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), 2)
-                                                                  AS late_pct_3m_avg
-FROM monthly
-ORDER BY month;
-
+SELECT m.due_month,
+       m.payments_cnt,
+       m.late_cnt,
+       m.severe_late_cnt,
+       round(100.0 * m.late_cnt / m.payments_cnt, 2)                   AS late_pct,
+       round(avg(100.0 * m.late_cnt / m.payments_cnt)
+             OVER (ORDER BY m.due_month ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), 2)
+                                                                       AS late_pct_3m_avg
+FROM monthly m
+ORDER BY m.due_month;
 
 -- =====================================================================
--- Q5. Связь прошлых отказов банка с долей проблемных заявок
--- Цель: проверить, является ли число прошлых отказов признаком риска
--- (идея признака для скоринговой модели).
--- Приём: CTE с агрегатом по previous_application, LEFT JOIN к application
--- (клиенты без прошлых заявок остаются в группе «0»), CASE-группировка.
--- Отказ определяется по reject_reason_ref_id IS NOT NULL: по schema.sql
--- причина заполняется только для отказов, поэтому коды статусов не нужны.
--- Таблицы: application, previous_application.
--- Индекс: idx_prev_application_client_id (соединение по client_id).
--- Категория: коммерческая тайна (решения банка, target).
+-- Q5. Доля заявок с проблемами по платежам (target = 1) по группам клиентов
+--     (JOIN + GROUP BY + HAVING)
+-- Цель: выявить обобщённые группы заёмщиков с повышенным риском. Клиент
+-- берётся из v_client_anon (возрастная группа, укрупнённая профессия):
+-- таблица client аналитику недоступна. Группы меньше 5 записей скрываются
+-- (порог k = 5, data_protection.md, п. 1.4).
+-- Срок наблюдения: только заявки со сроком не менее 6 месяцев (180 дней
+-- с issue_date) либо по закрытым договорам, иначе свежие заявки
+-- с DEFAULT 0 выглядели бы подтверждённо хорошими (tables_overview.md, п. 2.4).
 -- =====================================================================
-WITH prev AS (
-    SELECT client_id,
-           COUNT(*) FILTER (WHERE reject_reason_ref_id IS NOT NULL) AS rejections
-    FROM previous_application
-    GROUP BY client_id
-)
-SELECT CASE
-           WHEN COALESCE(p.rejections, 0) = 0 THEN '0 отказов'
-           WHEN p.rejections <= 2             THEN '1-2 отказа'
-           ELSE '3 и более'
-       END                                  AS rejections_group,
-       COUNT(*)                             AS applications,
-       ROUND(100.0 * AVG(a.target), 2)      AS problem_rate_pct
+SELECT v.age_group,
+       v.occupation_group,
+       count(*)                                  AS applications_cnt,
+       sum(a.target)                             AS problem_cnt,
+       round(100.0 * avg(a.target), 2)           AS problem_pct
 FROM application a
-LEFT JOIN prev p ON p.client_id = a.client_id
-GROUP BY 1
-ORDER BY MIN(COALESCE(p.rejections, 0));
-
+JOIN v_client_anon  v  ON v.client_id      = a.client_id
+JOIN loan_contract  lc ON lc.application_id = a.application_id
+JOIN ref_dictionary st ON st.ref_id        = lc.status_ref_id
+                      AND st.category      = 'loan_status'
+WHERE st.code <> 'ожидает утверждения'
+  AND (st.code = 'закрыт' OR lc.issue_date <= current_date - 180)
+GROUP BY v.age_group, v.occupation_group
+HAVING count(*) >= 5
+ORDER BY problem_pct DESC, v.age_group, v.occupation_group;
 
 -- =====================================================================
--- Q6. Портфель договоров по годам выдачи и статусам
--- Цель: показать, как распределены выданные суммы и остаток долга
--- по статусам договоров в каждом году.
--- Приём: GROUP BY в CTE, затем оконные функции: доля статуса в сумме
--- года (SUM ... OVER PARTITION BY) и место по остатку долга (RANK).
--- Таблицы: loan_contract, ref_dictionary (категория loan_status).
--- Индекс: idx_loan_contract_status (status_ref_id, issue_date).
--- Категория: коммерческая тайна.
+-- Q6. Факторы риска: прошлые отказы и просрочки в бюро (CTE + JOIN + окно)
+-- Цель: проверить, как история клиента (отказы в Home Credit, просрочка
+-- по кредитам в других организациях) связана с долей target = 1. Это
+-- признаки для скоринговой модели (domain_description.md, п. 4).
+-- Оконная функция sum(...) OVER () считает общую долю по показанным
+-- группам, чтобы сравнить с ней каждую группу. Она выполняется после
+-- HAVING, поэтому группы меньше 5 записей в общую долю не входят
+-- (на мини-данных это 36,36 %, а по всем допустимым заявкам 31,25 %).
+-- Те же правила срока наблюдения и порога k = 5, что в Q5.
 -- =====================================================================
-WITH portfolio AS (
-    SELECT EXTRACT(YEAR FROM lc.issue_date)::int AS issue_year,
-           st.code                               AS status,
-           COUNT(*)                              AS contracts,
-           SUM(lc.loan_amount)                   AS loan_sum,
-           SUM(lc.outstanding_amount)            AS outstanding_sum
-    FROM loan_contract lc
-    JOIN ref_dictionary st ON st.ref_id = lc.status_ref_id
-                          AND st.category = 'loan_status'
-    GROUP BY 1, 2
+WITH refusals AS (
+    SELECT pa.client_id,
+           count(*) AS refused_cnt
+    FROM previous_application pa
+    JOIN ref_dictionary ps ON ps.ref_id   = pa.status_ref_id
+                          AND ps.category = 'prev_contract_status'
+    WHERE ps.code = 'Refused'
+    GROUP BY pa.client_id
+),
+bureau_overdue AS (
+    SELECT b.client_id,
+           max(b.credit_day_overdue) AS max_overdue_days
+    FROM bureau b
+    GROUP BY b.client_id
 )
-SELECT issue_year,
-       status,
-       contracts,
-       loan_sum,
-       outstanding_sum,
-       ROUND(100.0 * outstanding_sum / loan_sum, 1)                         AS outstanding_pct,
-       ROUND(100.0 * loan_sum / SUM(loan_sum) OVER (PARTITION BY issue_year), 1)
-                                                                            AS share_in_year_pct,
-       RANK() OVER (PARTITION BY issue_year ORDER BY outstanding_sum DESC)  AS rank_by_debt
-FROM portfolio
-ORDER BY issue_year, status;
-
+SELECT CASE WHEN COALESCE(r.refused_cnt, 0) = 0 THEN '0 отказов'
+            WHEN r.refused_cnt = 1              THEN '1 отказ'
+            ELSE '2+ отказов' END                          AS refusals_group,
+       CASE WHEN COALESCE(bo.max_overdue_days, 0) > 0
+            THEN 'есть просрочка в бюро'
+            ELSE 'нет просрочки в бюро' END                AS bureau_group,
+       count(*)                                            AS applications_cnt,
+       sum(a.target)                                       AS problem_cnt,
+       round(100.0 * avg(a.target), 2)                     AS problem_pct,
+       round(100.0 * sum(sum(a.target)) OVER ()
+                   / sum(count(*))      OVER (), 2)        AS overall_problem_pct
+FROM application a
+JOIN loan_contract  lc ON lc.application_id = a.application_id
+JOIN ref_dictionary st ON st.ref_id        = lc.status_ref_id
+                      AND st.category      = 'loan_status'
+LEFT JOIN refusals       r  ON r.client_id  = a.client_id
+LEFT JOIN bureau_overdue bo ON bo.client_id = a.client_id
+WHERE st.code <> 'ожидает утверждения'
+  AND (st.code = 'закрыт' OR lc.issue_date <= current_date - 180)
+GROUP BY 1, 2
+HAVING count(*) >= 5
+ORDER BY 1, 2;
 
 -- =====================================================================
--- Q7. МАТЕРИАЛИЗОВАННОЕ ПРЕДСТАВЛЕНИЕ: витрина заёмщиков
--- Цель: одна готовая таблица для аналитиков и выгрузки в pandas (этап 6):
--- заёмщик, финансы за последний год, кредитная нагрузка, уровень риска.
--- Почему MATERIALIZED VIEW: расчёт тяжёлый (соединения четырёх крупных
--- таблиц и агрегаты по ним), а данные меняются не каждую секунду, поэтому
--- результат считается один раз и обновляется по расписанию.
---
--- Защита данных: витрина не содержит ПДн (нет ФИО, паспорта, контактов и
--- адреса) и не содержит birth_year: вместо него возрастная группа, как в
--- v_client_anon. Поэтому аналитику можно выдать SELECT на витрину, не
--- открывая ему client_personal. Границы возрастных групп должны совпадать
--- с v_client_anon (roles.sql, см. data_protection.md п. 1.3): 18-24, 25-34,
--- 35-44, 45-54, 55-64, 65+.
--- Права: витрину создаёт и владеет ею schema_owner (скрипт ниже выполняется
--- после SET ROLE schema_owner). SELECT выдаётся data_analyst командой GRANT
--- сразу после создания. REFRESH может выполнять только владелец витрины,
--- поэтому по расписанию её обновляет job_service через функцию
--- fn_refresh_borrower_risk (SECURITY DEFINER, triggers_functions.sql),
--- см. db_roles.md. Ручной REFRESH ниже выполняет владелец.
---
--- Уровень риска (на тех же порогах считает функция из этапа 4):
---   HIGH   : долг / выручка > 0.5, либо просрочка в бюро более 30 дней
---   MEDIUM : долг / выручка > 0.2, либо любая просрочка в бюро
---   LOW    : остальные
--- Долг = непогашенный остаток по своим договорам + долг по активным
--- кредитам из бюро.
+-- Q7. Материализованное представление mv_borrower_risk (витрина данных)
+-- Цель: одна строка на заёмщика с финансовыми показателями за последний год,
+-- кредитной нагрузкой и уровнем риска. Объединяет заёмщиков, их финансы
+-- и кредитную нагрузку, чтобы аналитик не собирал это каждый раз заново.
+-- Признаки клиента обобщены так же, как в v_client_anon (возрастная группа,
+-- укрупнённая профессия, число детей «3+»): витрина строится поверх этого
+-- представления, поэтому ПДн и точные значения в неё не попадают.
+-- Создаётся от имени schema_owner (access_matrix.md, примечание 7), читает
+-- её data_analyst, обновляет только job_service через fn_refresh_borrower_risk.
+-- Уровень риска по отношению непогашенного долга к выручке:
+--   NO_DATA : нет финансовых данных за последний год или выручка = 0;
+--   HIGH    : debt_to_revenue >= 0.40;
+--   MEDIUM  : debt_to_revenue >= 0.20;
+--   LOW     : ниже 0.20.
+-- Пороги и расчёт долга (договоры «действует» и «просрочен», без долга по
+-- бюро) должны совпадать с fn_credit_risk_level (triggers_functions.sql).
+-- Кредитная нагрузка в бюро показана отдельным столбцом и в риск не входит.
 -- =====================================================================
-SET ROLE schema_owner;
+ SET ROLE schema_owner; 
 
 DROP MATERIALIZED VIEW IF EXISTS mv_borrower_risk;
 
 CREATE MATERIALIZED VIEW mv_borrower_risk AS
-WITH last_fin AS (
-    SELECT f.client_id, f.fiscal_year, f.revenue, f.net_profit
-    FROM client_financials f
-    WHERE f.fiscal_year = (SELECT max(fiscal_year) FROM client_financials)
+WITH last_year AS (
+    SELECT max(fiscal_year) AS fy
+    FROM client_financials
 ),
-own_debt AS (
+fin AS (
+    SELECT f.client_id,
+           f.fiscal_year,
+           f.revenue,
+           f.net_profit
+    FROM client_financials f
+    JOIN last_year ly ON ly.fy = f.fiscal_year
+),
+debt AS (
     SELECT a.client_id,
-           COUNT(*)                   AS open_contracts,
-           SUM(lc.outstanding_amount) AS own_outstanding
-    FROM loan_contract lc
-    JOIN application a ON a.application_id = lc.application_id
-    WHERE lc.outstanding_amount > 0
+           count(*)                   AS active_contracts_cnt,
+           count(*) FILTER (WHERE s.code = 'просрочен')
+                                      AS overdue_contracts_cnt,
+           sum(lc.outstanding_amount) AS outstanding_debt
+    FROM application    a
+    JOIN loan_contract  lc ON lc.application_id = a.application_id
+    JOIN ref_dictionary s  ON s.ref_id          = lc.status_ref_id
+                          AND s.category        = 'loan_status'
+    WHERE s.code IN ('действует', 'просрочен')
     GROUP BY a.client_id
 ),
 bureau_debt AS (
     SELECT b.client_id,
-           SUM(b.amt_credit_sum_debt)  AS bureau_debt,
-           MAX(b.credit_day_overdue)   AS max_overdue_days
+           sum(b.amt_credit_sum_debt) AS bureau_active_debt
     FROM bureau b
-    JOIN ref_dictionary ra ON ra.ref_id = b.credit_active_ref_id
-                          AND ra.category = 'credit_active'
-                          AND ra.code = 'Active'
+    JOIN ref_dictionary ca ON ca.ref_id   = b.credit_active_ref_id
+                          AND ca.category = 'credit_active'
+    WHERE ca.code = 'Active'
     GROUP BY b.client_id
-),
-app_stats AS (
-    SELECT client_id,
-           COUNT(*)    AS applications,
-           SUM(target) AS problem_applications
-    FROM application
-    GROUP BY client_id
-),
-base AS (
-    SELECT c.client_id,
-           CASE
-               WHEN EXTRACT(YEAR FROM CURRENT_DATE)::int - c.birth_year < 25 THEN '18-24'
-               WHEN EXTRACT(YEAR FROM CURRENT_DATE)::int - c.birth_year < 35 THEN '25-34'
-               WHEN EXTRACT(YEAR FROM CURRENT_DATE)::int - c.birth_year < 45 THEN '35-44'
-               WHEN EXTRACT(YEAR FROM CURRENT_DATE)::int - c.birth_year < 55 THEN '45-54'
-               WHEN EXTRACT(YEAR FROM CURRENT_DATE)::int - c.birth_year < 65 THEN '55-64'
-               ELSE '65+'
-           END                                              AS age_group,
-           f.fiscal_year,
-           f.revenue,
-           f.net_profit,
-           COALESCE(od.open_contracts, 0)                   AS open_contracts,
-           COALESCE(od.own_outstanding, 0)                  AS own_outstanding,
-           COALESCE(bd.bureau_debt, 0)                      AS bureau_debt,
-           COALESCE(od.own_outstanding, 0)
-             + COALESCE(bd.bureau_debt, 0)                  AS total_debt,
-           COALESCE(bd.max_overdue_days, 0)                 AS max_overdue_days,
-           COALESCE(s.applications, 0)                      AS applications,
-           COALESCE(s.problem_applications, 0)              AS problem_applications
-    FROM client c
-    JOIN last_fin f         ON f.client_id = c.client_id
-    LEFT JOIN own_debt od   ON od.client_id = c.client_id
-    LEFT JOIN bureau_debt bd ON bd.client_id = c.client_id
-    LEFT JOIN app_stats s   ON s.client_id = c.client_id
 )
-SELECT b.client_id,
-       b.age_group,
-       b.fiscal_year,
-       b.revenue,
-       b.net_profit,
-       b.open_contracts,
-       b.own_outstanding,
-       b.bureau_debt,
-       b.total_debt,
-       ROUND(b.total_debt / NULLIF(b.revenue, 0), 4)        AS debt_to_revenue,
-       b.max_overdue_days,
-       b.applications,
-       b.problem_applications,
-       CASE
-           WHEN b.revenue = 0
-             OR b.total_debt / NULLIF(b.revenue, 0) > 0.5
-             OR b.max_overdue_days > 30   THEN 'HIGH'
-           WHEN b.total_debt / NULLIF(b.revenue, 0) > 0.2
-             OR b.max_overdue_days > 0    THEN 'MEDIUM'
-           ELSE 'LOW'
-       END                                                  AS risk_level
-FROM base b;
+SELECT v.client_id,
+       v.gender,
+       v.age_group,
+       v.occupation_group,
+       v.children_group,
+       fin.fiscal_year,
+       fin.revenue,
+       fin.net_profit,
+       COALESCE(d.active_contracts_cnt, 0)           AS active_contracts_cnt,
+       COALESCE(d.overdue_contracts_cnt, 0)          AS overdue_contracts_cnt,
+       COALESCE(d.outstanding_debt, 0)               AS outstanding_debt,
+       COALESCE(bd.bureau_active_debt, 0)            AS bureau_active_debt,
+       round(COALESCE(d.outstanding_debt, 0)
+             / NULLIF(fin.revenue, 0), 4)            AS debt_to_revenue,
+       CASE WHEN fin.revenue IS NULL OR fin.revenue = 0 THEN 'NO_DATA'
+            WHEN COALESCE(d.outstanding_debt, 0) / fin.revenue >= 0.40 THEN 'HIGH'
+            WHEN COALESCE(d.outstanding_debt, 0) / fin.revenue >= 0.20 THEN 'MEDIUM'
+            ELSE 'LOW' END                           AS risk_level
+FROM v_client_anon v
+LEFT JOIN fin          ON fin.client_id = v.client_id
+LEFT JOIN debt        d  ON d.client_id  = v.client_id
+LEFT JOIN bureau_debt bd ON bd.client_id = v.client_id
+WITH DATA;
 
--- Уникальный индекс обязателен для REFRESH ... CONCURRENTLY; индекс по
--- уровню риска ускоряет выборки вида «все заёмщики HIGH».
-CREATE UNIQUE INDEX uq_mv_borrower_risk_client ON mv_borrower_risk (client_id);
-CREATE INDEX idx_mv_borrower_risk_level ON mv_borrower_risk (risk_level);
+COMMENT ON MATERIALIZED VIEW mv_borrower_risk IS
+    'Витрина: заёмщики (обобщённые признаки), выручка и прибыль за последний год, кредитная нагрузка, уровень риска. Коммерческая тайна; читает data_analyst, обновляет job_service через fn_refresh_borrower_risk';
 
--- Обновление витрины после загрузки или изменения данных.
--- Обычный вариант блокирует чтение на время пересчёта:
+-- Право чтения выдаётся сразу после создания витрины (db_roles.md, раздел 6).
+-- Права на REFRESH нет ни у одной бизнес-роли.
+ GRANT SELECT ON mv_borrower_risk TO data_analyst;
+
+-- =====================================================================
+-- Q8. Обновление и чтение витрины
+-- Цель: показать команду обновления и пример запроса к витрине.
+-- Обновление выполняет владелец (здесь продолжается SET ROLE schema_owner).
+-- В эксплуатации витрину по расписанию обновляет job_service:
+--   SELECT fn_refresh_borrower_risk();
+-- Обычный REFRESH на время работы блокирует чтение витрины.
+-- =====================================================================
 REFRESH MATERIALIZED VIEW mv_borrower_risk;
 
--- Права на витрину и возврат к своей роли.
-GRANT SELECT ON mv_borrower_risk TO data_analyst;
 RESET ROLE;
 
--- Вариант без блокировки читателей (витрина уже наполнена, есть
--- уникальный индекс); именно его ставят в расписание:
--- REFRESH MATERIALIZED VIEW CONCURRENTLY mv_borrower_risk;
-
-
--- =====================================================================
--- Q8. Распределение заёмщиков по уровням риска и возрастным группам
--- Цель: показать, как работает витрина: аналитик читает готовую таблицу
--- без обращения к четырём исходным таблицам.
--- Приём: GROUP BY по витрине и оконная функция для доли группы внутри
--- уровня риска. Малые группы (меньше 5) скрываются (k-анонимность,
--- этап 2.3).
--- Выгрузка для Python (этап 6): SELECT * FROM mv_borrower_risk;
--- =====================================================================
-SELECT risk_level,
-       age_group,
-       COUNT(*)                                                         AS borrowers,
-       ROUND(AVG(debt_to_revenue), 3)                                   AS avg_debt_to_revenue,
-       ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (PARTITION BY risk_level), 1)
-                                                                        AS share_in_level_pct
-FROM mv_borrower_risk
-GROUP BY risk_level, age_group
-HAVING COUNT(*) >= 5
-ORDER BY CASE risk_level WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END,
-         age_group;
+-- Чтение витрины аналитиком: распределение заёмщиков по уровням риска
+-- и возрастным группам (группы меньше 5 записей скрыты, k = 5).
+SELECT m.risk_level,
+       m.age_group,
+       count(*)                          AS borrowers_cnt,
+       round(avg(m.debt_to_revenue), 4)  AS avg_debt_to_revenue,
+       sum(m.outstanding_debt)           AS outstanding_total
+FROM mv_borrower_risk m
+GROUP BY m.risk_level, m.age_group
+HAVING count(*) >= 5
+ORDER BY m.risk_level, m.age_group;
