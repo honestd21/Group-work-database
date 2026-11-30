@@ -348,6 +348,12 @@ COMMENT ON MATERIALIZED VIEW mv_borrower_risk IS
 -- Права на REFRESH нет ни у одной бизнес-роли.
  GRANT SELECT ON mv_borrower_risk TO data_analyst;
 
+-- Уникальный индекс обязателен для REFRESH ... CONCURRENTLY, который выполняет
+-- fn_refresh_borrower_risk (triggers_functions.sql): без него обновление
+-- падает с ошибкой 55000. В витрине одна строка на клиента (v_client_anon).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mv_borrower_risk_client
+    ON mv_borrower_risk (client_id);
+
 -- =====================================================================
 -- Q8. Обновление и чтение витрины
 -- Цель: показать команду обновления и пример запроса к витрине.
