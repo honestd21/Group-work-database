@@ -1,0 +1,18 @@
+# Зависимости для python/db_access.py
+# Установка: pip install -r python/requirements.txt
+
+# драйвер PostgreSQL (psycopg 3); extra [binary] ставит готовую сборку,
+# компилятор и libpq на машине не нужны
+psycopg[binary]>=3.1
+
+# SQLAlchemy нужен pandas для read_sql и to_sql
+SQLAlchemy>=2.0
+
+# pandas: выгрузка витрины и проверка качества данных (пункты 6.4 - 6.6)
+pandas>=2.0
+
+# чтение настроек подключения из файла .env
+python-dotenv>=1.0
+
+# Faker понадобится позже, если batch загрузка будет генерировать тестовые строки
+# Faker>=24.0
