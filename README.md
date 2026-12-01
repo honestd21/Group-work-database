@@ -109,16 +109,121 @@ ER-диаграмма: `docs/diagrams/er_diagram.png`.
 
 ## 5. Как развернуть проект
 
- –
+**Требования:** PostgreSQL 16+, Python 3.10+.
+
+1. **Создать базу данных:**
+   ```bash
+   createdb -U postgres credit_db
+   ```
+
+2. **Накатить схему (таблицы, ограничения, индексы):**
+   ```bash
+   psql -U postgres -d credit_db -f sql/schema.sql
+   ```
+
+3. **Установить зависимости Python и загрузить данные:**
+   Распаковать исходные CSV-файлы датасета Home Credit Default Risk в `data/raw/` (см. раздел 2), затем выполнить:
+   ```bash
+   pip install "psycopg[binary]" sqlalchemy pandas python-dotenv
+   python python/load_kaggle.py
+   ```
+   *(Альтернативно для тестовой выборки можно использовать `psql -U postgres -d credit_db -f sql/seed.sql`.)*
+
+4. **Развернуть серверный код, роли и витрину строго в указанном порядке:**
+   ```bash
+   psql -U postgres -d credit_db -f sql/triggers_functions.sql
+   psql -U postgres -d credit_db -f sql/roles.sql
+   psql -U postgres -d credit_db -f sql/queries.sql
+   ```
+   > **Для Windows (PowerShell):** перед запуском `psql` задайте кодировку `$env:PGCLIENTENCODING="UTF8"`. При запуске `sql/queries.sql` можно добавить флаг `-P pager=off`, чтобы не листать вывод вручную.
+
+5. **Настроить подключение для Python:**
+   Создать файл `.env` в корне репозитория (не попадает в git):
+   ```env
+   DB_HOST=localhost
+   DB_PORT=5432
+   DB_NAME=credit_db
+   DB_USER=postgres
+   DB_PASSWORD=postgres
+   DB_SCHEMA=credit
+   ```
+
+6. **Проверить развёртывание и работу Python-модуля:**
+   ```bash
+   python python/db_access.py
+   ```
+   Основные команды проверки:
+   ```bash
+   python python/db_access.py borrower 1 --anon   # параметризованный SELECT
+   python python/db_access.py injection-demo      # защита от SQL-инъекций
+   python python/db_access.py tx-demo             # транзакции и откат (dry run)
+   python python/db_access.py export-mart         # выгрузка витрины в pandas/CSV
+   python python/db_access.py quality             # отчёт о качестве данных
+   python python/db_access.py pattern-demo        # батчевая загрузка с retry
+   ```
 
 ---
 
 ## 6. Результаты EXPLAIN ANALYZE
 
+Замеры выполнены на PostgreSQL 16 (схема `credit`, объём БД **~1,82 млн строк**: `installments_payments` — 1 000 000, `bureau` — 238 212, `previous_application` — 229 278, `client` / `application` / `loan_contract` / `client_financials` — по 50 000, `collateral` — 35 029, `guarantor` — 15 084). Полные планы с `BUFFERS` и `I/O Timings` сохранены в `docs/stage7/plans_before.txt` и `docs/stage7/plans_after.txt`, сводка — в `docs/stage7/summary_before.csv` и `docs/stage7/summary_after.csv`.
 
-| Запрос | Индекс | Время до | Время после | Вывод |
-|--------|--------|----------|-------------|-------|
-| - | - | -  | - | - |
+**Методика и кеширование:** PostgreSQL не кеширует результаты SQL-запросов, но кеширует страницы данных в `shared_buffers` и кеше ОС. Для замеров использовалась единая процедура (`python/bench_stage7.py`):
+1. Для базового состояния «до» пользовательские индексы отсутствуют (оставлены только `PK`/`UNIQUE` и `audit_log`) и выполнен `ANALYZE`; для состояния «после» создаются индексы из `sql/schema.sql` и выполняется `VACUUM ANALYZE` (статистика и Visibility Map для `Index Only Scan`).
+2. Перед каждым запросом перезапускается сервер PostgreSQL (`docker restart pg16_check`, очищает `shared_buffers`), сбрасывается статистика (`pg_stat_reset()`) и включается `track_io_timing = on`.
+3. Первый запуск фиксируется как **холодное время** (подтверждается счётчиками `Buffers: shared hit=... read=...` и `I/O Timings` в планах), затем выполняются 5 повторов подряд и берётся медиана (**тёплое время**). Для запросов длиннее 20 с тёплые повторы не выполняются.
+4. После закрытия рабочего соединения из нового подключения снимаются накопленные счётчики `pg_stat_user_indexes.idx_scan`.
+
+> **Оговорка по ОС:** замеры выполнялись на Windows (Docker Desktop), где файловый кеш хостовой ОС целиком не сбрасывается (в отличие от `sync; echo 3 > /proc/sys/vm/drop_caches` на Linux). Перезапуск PostgreSQL обеспечивает одинаковый пустой `shared_buffers` для обоих состояний, а фактическое число чтений с диска зафиксировано в `docs/stage7/summary_*.csv`.
+
+### Сравнительная таблица (до и после создания индексов)
+
+| Запрос | Холодный до, мс | Холодный после, мс | Тёплый до, мс | Тёплый после, мс | Ускорение (холодное) | Ускорение (тёплое) | Тип сканирования до / после | Использованные индексы (`idx_scan`, за 6 прогонов) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| **Q1.** ТОП-5 заёмщиков по прибыли + долг | 80.9 | 22.1 | 65.9 | 17.8 | **×3.7** | **×3.7** | `Seq Scan (client_financials, loan_contract)` → `Index Only Scan Backward (client_financials)` + `Index Scan (application, loan_contract)` | `idx_application_client_id` (30), `idx_client_fin_year_profit` (6) |
+| **Q2 (вариант 1).** Коррелированный подзапрос | 142 502.3 | 538.2 | — *(>20 с)* | 474.0 | **×264.8** | — | `Seq Scan (loan_contract, collateral)` → `Seq Scan (loan_contract)` + `Index Only Scan (collateral)` | `idx_collateral_contract_id` (1 075 152) |
+| **Q2 (вариант 2).** CTE `col_sum` | 139.8 | 106.1 | 108.8 | 98.5 | **×1.3** | **×1.1** | `Seq Scan (loan_contract, collateral)` → `Seq Scan (loan_contract)` + `Index Only Scan (collateral)` | `idx_collateral_contract_id` (6) |
+| **Q4.** Доля просрочек по текущим договорам | 55.6 | 30.3 | 46.5 | 28.0 | **×1.8** | **×1.7** | `Parallel Seq Scan (installments_payments)` → `Parallel Index Only Scan (installments_payments)` | `idx_installments_contract_due` (18) |
+| **Q6.** Факторы риска (отказы и бюро) | 237.3 | 216.7 | 194.1 | 188.5 | **×1.1** | **×1.0** | `Parallel Seq Scan (previous_application)` + `Seq Scan (bureau, loan_contract)` → `Index Only Scan (previous_application)` + `Index Scan (application)` + `Seq Scan (bureau, loan_contract)` | `idx_prev_app_status_client` (6) |
+| **Q_BORROWER.** Карточка (`client_id = 1000`) | 12.6 | 0.275 | 6.8 | 0.067 | **×45.8** | **×101.9** | `Seq Scan (client_financials, application)` → `Index Only Scan Backward (client_financials)` + `Index Scan (client, client_financials, application, loan_contract)` | `idx_application_client_id` (6), `idx_client_fin_year_profit` (6) |
+
+*Итоговый эффект оптимизации Q2 (вариант 1 без индексов → вариант 2 с индексами): ускорение **×1 343.2** по холодному времени (`142 502.3 → 106.1 мс`).*
+
+### Обоснование выбора индексов
+
+- **Составной покрывающий B-tree `idx_client_fin_year_profit (fiscal_year, net_profit DESC, client_id) INCLUDE (revenue)`:** позволяет получить `max(fiscal_year)` обратным проходом по индексу (`Index Only Scan Backward`) и отобрать верхние 5 записей без обращения к таблице. Число чтений с диска (`read`) в Q1 снизилось с **1 709** до **345** блоков.
+- **B-tree на внешний ключ `idx_application_client_id (client_id)`:** PostgreSQL не индексирует внешние ключи автоматически; индекс ускоряет точечные выборки заявок клиента в Q1 и `Q_BORROWER` (в `Q_BORROWER` чтения с диска упали с **1 032** до **15** блоков, а тёплое время — в **101,9 раза**).
+- **Покрывающий B-tree `idx_collateral_contract_id (contract_id) INCLUDE (appraised_value)`:** включает сумму оценки в листовые страницы индекса, что позволяет суммировать залоги по договору через `Index Only Scan` без чтения таблицы `collateral`.
+- **Частичный покрывающий B-tree `idx_installments_contract_due (due_date) INCLUDE (payment_date) WHERE contract_id IS NOT NULL`:** отсекает 800 тыс. платежей по прошлым кредитам (`contract_id IS NULL`), оставляя в индексе только 200 тыс. текущих платежей. В Q4 чтения с диска снизились с **9 746** до **555** блоков (в **17,6 раза**).
+- **Составной B-tree `idx_prev_app_status_client (status_ref_id, client_id)`:** ускоряет фильтрацию отказов (`status = 'Refused'`) в `previous_application` и группировку по клиенту через `Index Only Scan`.
+- **Индексы с `idx_scan = 0` в данном наборе замеров** (`idx_bureau_client_id`, `idx_bureau_client_overdue`, `idx_installments_contract`, `idx_installments_prev_app`, `idx_loan_contract_status`, `idx_prev_application_client_id`): предназначены для точечных выборок по внешним ключам (история конкретного клиента, график платежей договора, выборка договоров по статусу и периоду). В аналитическом Q6 планировщик сохранил `Seq Scan` по `bureau` и `loan_contract`, так как запрос агрегирует большую часть этих таблиц целиком.
+
+### Оптимизация структуры запроса Q2 (CTE вместо коррелированного подзапроса)
+
+При использовании коррелированного подзапроса по `collateral` и обращении к полю `collateral_total` в `WHERE`, `SELECT` и оконной функции `rank()` планировщик даже с покрывающим индексом `idx_collateral_contract_id` выполняет 5 отдельных узлов `Index Only Scan` (до 50 000 циклов в каждом, `idx_scan = 1 075 152` за 6 прогонов), из-за чего запрос занимает **538.2 мс** на холодном кеше и **474.0 мс** на тёплом.
+
+Вынесение предварительной агрегации залогов в CTE `col_sum` с последующим `LEFT JOIN` к `loan_contract` сокращает число обращений к индексу до **6** (по одному на прогон) и снижает время выполнения до **106.1 мс** (холодный) / **98.5 мс** (тёплый) — итоговое ускорение **×1 343.2** относительно коррелированного варианта без индексов:
+
+```sql
+WITH col_sum AS (
+    SELECT contract_id, sum(appraised_value) AS collateral_total
+    FROM collateral
+    GROUP BY contract_id
+),
+coverage AS (
+    SELECT lc.contract_id, lc.contract_number, lc.loan_amount,
+           COALESCE(cs.collateral_total, 0) AS collateral_total
+    FROM loan_contract lc
+    LEFT JOIN col_sum cs ON cs.contract_id = lc.contract_id
+)
+SELECT cv.contract_id, cv.contract_number, cv.loan_amount, cv.collateral_total,
+       round(100.0 * cv.collateral_total / cv.loan_amount, 1) AS coverage_pct,
+       round(0.8 * cv.loan_amount - cv.collateral_total, 2) AS shortfall,
+       rank() OVER (ORDER BY 0.8 * cv.loan_amount - cv.collateral_total DESC) AS shortfall_rank
+FROM coverage cv
+WHERE cv.collateral_total < 0.8 * cv.loan_amount
+ORDER BY shortfall_rank, cv.contract_id;
+```
 
 ---
 

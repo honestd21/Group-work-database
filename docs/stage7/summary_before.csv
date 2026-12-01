@@ -1,0 +1,7 @@
+﻿query,cold_ms,warm_median_ms,warm_min_ms,runs,cold_hit,cold_read,scans,indexes_used,indexes_unused
+Q1,80.851,65.856,65.139,5,108335,1709,"Seq Scan(client_financials), Seq Scan(loan_contract), Seq Scan(ref_dictionary), Index Scan(application)",,
+Q2 исходный (коррелированный подзапрос),142502.305,,,0,46231287,806,"Seq Scan(loan_contract), Seq Scan(collateral)",,
+Q2 переписанный (CTE col_sum),139.761,108.776,106.081,5,9,806,"Seq Scan(loan_contract), Seq Scan(collateral)",,
+Q4,55.579,46.518,44.464,5,16,9746,Parallel Seq Scan(installments_payments),,
+Q6,237.262,194.074,187.546,5,140459,6048,"Seq Scan(bureau), Seq Scan(loan_contract), Seq Scan(ref_dictionary), Index Scan(application), Parallel Seq Scan(previous_application)",,
+Q_BORROWER (client_id=1000),12.585,6.829,6.505,5,2,1032,"Seq Scan(client_financials), Index Scan(client), Index Scan(client_financials), Seq Scan(application), Index Scan(loan_contract)",,

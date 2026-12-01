@@ -430,13 +430,15 @@ CREATE TABLE installments_payments (
 CREATE INDEX idx_application_client_id
     ON application (client_id);
 
--- ТОП заёмщиков по чистой прибыли за год
+-- ТОП заёмщиков по чистой прибыли за год (покрывающий для Q1 и Q_BORROWER)
 CREATE INDEX idx_client_fin_year_profit
-    ON client_financials (fiscal_year, net_profit DESC);
+    ON client_financials (fiscal_year, net_profit DESC, client_id)
+    INCLUDE (revenue);
 
--- Суммирование обеспечения по договору
+-- Суммирование обеспечения по договору (покрывающий для Q2 -> Index Only Scan)
 CREATE INDEX idx_collateral_contract_id
-    ON collateral (contract_id);
+    ON collateral (contract_id)
+    INCLUDE (appraised_value);
 
 -- Выборка договоров по статусу и периоду
 CREATE INDEX idx_loan_contract_status
@@ -469,6 +471,21 @@ CREATE INDEX idx_audit_changed_brin
 CREATE INDEX idx_audit_new_data_gin
     ON audit_log USING GIN (new_data jsonb_path_ops);
 
+-- Просрочки по текущим договорам по месяцам (частичный покрывающий для Q4)
+CREATE INDEX idx_installments_contract_due
+    ON installments_payments (due_date)
+    INCLUDE (payment_date)
+    WHERE contract_id IS NOT NULL;
+
+-- Фильтрация прошлых отказов по статусу и клиенту (для Q6)
+CREATE INDEX idx_prev_app_status_client
+    ON previous_application (status_ref_id, client_id);
+
+-- Просрочки по кредитам в бюро (покрывающий для Q6)
+CREATE INDEX idx_bureau_client_overdue
+    ON bureau (client_id)
+    INCLUDE (credit_day_overdue);
+    
 -- =====================================================================
 -- 7. КОММЕНТАРИИ К ТАБЛИЦАМ С ЗАЩИЩАЕМЫМИ ДАННЫМИ
 -- Категории по docs/analysis/data_classification.md

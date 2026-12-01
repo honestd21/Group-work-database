@@ -1,0 +1,679 @@
+================================================================================
+Q1: ХОЛОДНЫЙ прогон
+================================================================================
+Sort  (cost=2321.72..2321.74 rows=5 width=82) (actual time=22.040..22.045 rows=5 loops=1)
+  Sort Key: t.net_profit DESC, t.client_id
+  Sort Method: quicksort  Memory: 25kB
+  Buffers: shared hit=25 read=345
+  I/O Timings: shared read=3.018
+  CTE top5
+    ->  Limit  (cost=2277.12..2277.13 rows=5 width=22) (actual time=21.191..21.196 rows=5 loops=1)
+          Buffers: shared read=324
+          I/O Timings: shared read=2.381
+          ->  Sort  (cost=2277.12..2402.20 rows=50030 width=22) (actual time=21.190..21.193 rows=5 loops=1)
+                Sort Key: f.net_profit DESC, f.client_id
+                Sort Method: top-N heapsort  Memory: 25kB
+                Buffers: shared read=324
+                I/O Timings: shared read=2.381
+                ->  Nested Loop  (cost=0.46..1446.14 rows=50030 width=22) (actual time=0.045..10.274 rows=50030 loops=1)
+                      Join Filter: (f.fiscal_year = ($0))
+                      Buffers: shared read=324
+                      I/O Timings: shared read=2.381
+                      ->  Result  (cost=0.46..0.47 rows=1 width=2) (actual time=0.034..0.036 rows=1 loops=1)
+                            Buffers: shared read=4
+                            I/O Timings: shared read=0.017
+                            InitPlan 1 (returns $0)
+                              ->  Limit  (cost=0.41..0.46 rows=1 width=2) (actual time=0.033..0.034 rows=1 loops=1)
+                                    Buffers: shared read=4
+                                    I/O Timings: shared read=0.017
+                                    ->  Index Only Scan Backward using idx_client_fin_year_profit on client_financials  (cost=0.41..2098.25 rows=50030 width=2) (actual time=0.032..0.033 rows=1 loops=1)
+                                          Index Cond: (fiscal_year IS NOT NULL)
+                                          Heap Fetches: 0
+                                          Buffers: shared read=4
+                                          I/O Timings: shared read=0.017
+                      ->  Seq Scan on client_financials f  (cost=0.00..820.30 rows=50030 width=22) (actual time=0.008..5.132 rows=50030 loops=1)
+                            Buffers: shared read=320
+                            I/O Timings: shared read=2.364
+  ->  Hash Left Join  (cost=44.41..44.53 rows=5 width=82) (actual time=22.013..22.016 rows=5 loops=1)
+        Hash Cond: (t.client_id = d.client_id)
+        Buffers: shared hit=19 read=345
+        I/O Timings: shared read=3.018
+        ->  CTE Scan on top5 t  (cost=0.00..0.10 rows=5 width=42) (actual time=21.194..21.195 rows=5 loops=1)
+              Buffers: shared read=324
+              I/O Timings: shared read=2.381
+        ->  Hash  (cost=44.39..44.39 rows=1 width=44) (actual time=0.785..0.787 rows=5 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 9kB
+              Buffers: shared hit=19 read=21
+              I/O Timings: shared read=0.637
+              ->  Subquery Scan on d  (cost=44.36..44.39 rows=1 width=44) (actual time=0.770..0.775 rows=5 loops=1)
+                    Buffers: shared hit=19 read=21
+                    I/O Timings: shared read=0.637
+                    ->  GroupAggregate  (cost=44.36..44.38 rows=1 width=44) (actual time=0.769..0.773 rows=5 loops=1)
+                          Group Key: a.client_id
+                          Buffers: shared hit=19 read=21
+                          I/O Timings: shared read=0.637
+                          ->  Sort  (cost=44.36..44.36 rows=1 width=11) (actual time=0.760..0.762 rows=5 loops=1)
+                                Sort Key: a.client_id
+                                Sort Method: quicksort  Memory: 25kB
+                                Buffers: shared hit=19 read=21
+                                I/O Timings: shared read=0.637
+                                ->  Nested Loop  (cost=0.72..44.35 rows=1 width=11) (actual time=0.109..0.751 rows=5 loops=1)
+                                      Buffers: shared hit=19 read=21
+                                      I/O Timings: shared read=0.637
+                                      ->  Nested Loop  (cost=0.58..43.50 rows=5 width=15) (actual time=0.073..0.704 rows=5 loops=1)
+                                            Buffers: shared hit=11 read=19
+                                            I/O Timings: shared read=0.627
+                                            ->  Nested Loop  (cost=0.29..41.69 rows=5 width=8) (actual time=0.037..0.134 rows=5 loops=1)
+                                                  Buffers: shared hit=5 read=10
+                                                  I/O Timings: shared read=0.092
+                                                  ->  CTE Scan on top5 t_1  (cost=0.00..0.10 rows=5 width=4) (actual time=0.002..0.006 rows=5 loops=1)
+                                                  ->  Index Scan using idx_application_client_id on application a  (cost=0.29..8.31 rows=1 width=8) (actual time=0.024..0.024 rows=1 loops=5)
+                                                        Index Cond: (client_id = t_1.client_id)
+                                                        Buffers: shared hit=5 read=10
+                                                        I/O Timings: shared read=0.092
+                                            ->  Index Scan using uq_contract_application on loan_contract lc  (cost=0.29..0.36 rows=1 width=15) (actual time=0.113..0.113 rows=1 loops=5)
+                                                  Index Cond: (application_id = a.application_id)
+                                                  Buffers: shared hit=6 read=9
+                                                  I/O Timings: shared read=0.534
+                                      ->  Index Scan using pk_ref_dictionary on ref_dictionary s  (cost=0.14..0.17 rows=1 width=4) (actual time=0.008..0.008 rows=1 loops=5)
+                                            Index Cond: (ref_id = lc.status_ref_id)
+                                            Filter: (((code)::text = ANY ('{действует,просрочен}'::text[])) AND ((category)::text = 'loan_status'::text))
+                                            Buffers: shared hit=8 read=2
+                                            I/O Timings: shared read=0.010
+Planning:
+  Buffers: shared hit=438 read=60 dirtied=7
+  I/O Timings: shared read=0.413
+Planning Time: 1.736 ms
+Execution Time: 22.141 ms
+--------------------------------------------------------------------------------
+Q1: последний ТЁПЛЫЙ прогон
+--------------------------------------------------------------------------------
+Sort  (cost=2321.72..2321.74 rows=5 width=82) (actual time=17.676..17.681 rows=5 loops=1)
+  Sort Key: t.net_profit DESC, t.client_id
+  Sort Method: quicksort  Memory: 25kB
+  Buffers: shared hit=364
+  CTE top5
+    ->  Limit  (cost=2277.12..2277.13 rows=5 width=22) (actual time=17.536..17.540 rows=5 loops=1)
+          Buffers: shared hit=324
+          ->  Sort  (cost=2277.12..2402.20 rows=50030 width=22) (actual time=17.534..17.537 rows=5 loops=1)
+                Sort Key: f.net_profit DESC, f.client_id
+                Sort Method: top-N heapsort  Memory: 25kB
+                Buffers: shared hit=324
+                ->  Nested Loop  (cost=0.46..1446.14 rows=50030 width=22) (actual time=0.015..6.794 rows=50030 loops=1)
+                      Join Filter: (f.fiscal_year = ($0))
+                      Buffers: shared hit=324
+                      ->  Result  (cost=0.46..0.47 rows=1 width=2) (actual time=0.009..0.012 rows=1 loops=1)
+                            Buffers: shared hit=4
+                            InitPlan 1 (returns $0)
+                              ->  Limit  (cost=0.41..0.46 rows=1 width=2) (actual time=0.008..0.009 rows=1 loops=1)
+                                    Buffers: shared hit=4
+                                    ->  Index Only Scan Backward using idx_client_fin_year_profit on client_financials  (cost=0.41..2098.25 rows=50030 width=2) (actual time=0.008..0.009 rows=1 loops=1)
+                                          Index Cond: (fiscal_year IS NOT NULL)
+                                          Heap Fetches: 0
+                                          Buffers: shared hit=4
+                      ->  Seq Scan on client_financials f  (cost=0.00..820.30 rows=50030 width=22) (actual time=0.004..2.107 rows=50030 loops=1)
+                            Buffers: shared hit=320
+  ->  Hash Left Join  (cost=44.41..44.53 rows=5 width=82) (actual time=17.666..17.669 rows=5 loops=1)
+        Hash Cond: (t.client_id = d.client_id)
+        Buffers: shared hit=364
+        ->  CTE Scan on top5 t  (cost=0.00..0.10 rows=5 width=42) (actual time=17.539..17.539 rows=5 loops=1)
+              Buffers: shared hit=324
+        ->  Hash  (cost=44.39..44.39 rows=1 width=44) (actual time=0.101..0.102 rows=5 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 9kB
+              Buffers: shared hit=40
+              ->  Subquery Scan on d  (cost=44.36..44.39 rows=1 width=44) (actual time=0.093..0.097 rows=5 loops=1)
+                    Buffers: shared hit=40
+                    ->  GroupAggregate  (cost=44.36..44.38 rows=1 width=44) (actual time=0.092..0.095 rows=5 loops=1)
+                          Group Key: a.client_id
+                          Buffers: shared hit=40
+                          ->  Sort  (cost=44.36..44.36 rows=1 width=11) (actual time=0.083..0.084 rows=5 loops=1)
+                                Sort Key: a.client_id
+                                Sort Method: quicksort  Memory: 25kB
+                                Buffers: shared hit=40
+                                ->  Nested Loop  (cost=0.72..44.35 rows=1 width=11) (actual time=0.033..0.069 rows=5 loops=1)
+                                      Buffers: shared hit=40
+                                      ->  Nested Loop  (cost=0.58..43.50 rows=5 width=15) (actual time=0.023..0.054 rows=5 loops=1)
+                                            Buffers: shared hit=30
+                                            ->  Nested Loop  (cost=0.29..41.69 rows=5 width=8) (actual time=0.016..0.035 rows=5 loops=1)
+                                                  Buffers: shared hit=15
+                                                  ->  CTE Scan on top5 t_1  (cost=0.00..0.10 rows=5 width=4) (actual time=0.000..0.003 rows=5 loops=1)
+                                                  ->  Index Scan using idx_application_client_id on application a  (cost=0.29..8.31 rows=1 width=8) (actual time=0.005..0.005 rows=1 loops=5)
+                                                        Index Cond: (client_id = t_1.client_id)
+                                                        Buffers: shared hit=15
+                                            ->  Index Scan using uq_contract_application on loan_contract lc  (cost=0.29..0.36 rows=1 width=15) (actual time=0.003..0.003 rows=1 loops=5)
+                                                  Index Cond: (application_id = a.application_id)
+                                                  Buffers: shared hit=15
+                                      ->  Index Scan using pk_ref_dictionary on ref_dictionary s  (cost=0.14..0.17 rows=1 width=4) (actual time=0.002..0.002 rows=1 loops=5)
+                                            Index Cond: (ref_id = lc.status_ref_id)
+                                            Filter: (((code)::text = ANY ('{действует,просрочен}'::text[])) AND ((category)::text = 'loan_status'::text))
+                                            Buffers: shared hit=10
+Planning:
+  Buffers: shared hit=12
+Planning Time: 0.429 ms
+Execution Time: 17.732 ms
+
+================================================================================
+Q2 исходный (коррелированный подзапрос): ХОЛОДНЫЙ прогон
+================================================================================
+Sort  (cost=580684.38..580726.05 rows=16667 width=161) (actual time=501.352..502.474 rows=32298 loops=1)
+  Sort Key: (rank() OVER (?)), lc.contract_id
+  Sort Method: quicksort  Memory: 3759kB
+  Buffers: shared hit=358261 read=685
+  I/O Timings: shared read=6.836
+  ->  WindowAgg  (cost=290718.19..579515.63 rows=16667 width=161) (actual time=329.642..489.547 rows=32298 loops=1)
+        Buffers: shared hit=358255 read=685
+        I/O Timings: shared read=6.836
+        ->  Sort  (cost=290718.19..290759.86 rows=16667 width=57) (actual time=329.530..336.820 rows=32298 loops=1)
+              Sort Key: (((0.8 * lc.loan_amount) - COALESCE((SubPlan 4), '0'::numeric))) DESC
+              Sort Method: quicksort  Memory: 2770kB
+              Buffers: shared hit=164464 read=685
+              I/O Timings: shared read=6.836
+              ->  Seq Scan on loan_contract lc  (cost=0.00..289549.44 rows=16667 width=57) (actual time=189.075..316.541 rows=32298 loops=1)
+                    Filter: (COALESCE((SubPlan 5), '0'::numeric) < (0.8 * loan_amount))
+                    Rows Removed by Filter: 17702
+                    Buffers: shared hit=164461 read=685
+                    I/O Timings: shared read=6.836
+                    SubPlan 4
+                      ->  Aggregate  (cost=4.31..4.32 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=32298)
+                            Buffers: shared hit=64597
+                            ->  Index Only Scan using idx_collateral_contract_id on collateral c_3  (cost=0.29..4.31 rows=1 width=8) (actual time=0.001..0.001 rows=1 loops=32298)
+                                  Index Cond: (contract_id = lc.contract_id)
+                                  Heap Fetches: 0
+                                  Buffers: shared hit=64597
+                    SubPlan 5
+                      ->  Aggregate  (cost=4.31..4.32 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=50000)
+                            Buffers: shared hit=99864 read=137
+                            I/O Timings: shared read=1.152
+                            ->  Index Only Scan using idx_collateral_contract_id on collateral c_4  (cost=0.29..4.31 rows=1 width=8) (actual time=0.001..0.001 rows=1 loops=50000)
+                                  Index Cond: (contract_id = lc.contract_id)
+                                  Heap Fetches: 0
+                                  Buffers: shared hit=99864 read=137
+                                  I/O Timings: shared read=1.152
+        SubPlan 1
+          ->  Aggregate  (cost=4.31..4.32 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=32298)
+                Buffers: shared hit=64597
+                ->  Index Only Scan using idx_collateral_contract_id on collateral c  (cost=0.29..4.31 rows=1 width=8) (actual time=0.001..0.001 rows=1 loops=32298)
+                      Index Cond: (contract_id = lc.contract_id)
+                      Heap Fetches: 0
+                      Buffers: shared hit=64597
+        SubPlan 2
+          ->  Aggregate  (cost=4.31..4.32 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=32298)
+                Buffers: shared hit=64597
+                ->  Index Only Scan using idx_collateral_contract_id on collateral c_1  (cost=0.29..4.31 rows=1 width=8) (actual time=0.001..0.001 rows=1 loops=32298)
+                      Index Cond: (contract_id = lc.contract_id)
+                      Heap Fetches: 0
+                      Buffers: shared hit=64597
+        SubPlan 3
+          ->  Aggregate  (cost=4.31..4.32 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=32298)
+                Buffers: shared hit=64597
+                ->  Index Only Scan using idx_collateral_contract_id on collateral c_2  (cost=0.29..4.31 rows=1 width=8) (actual time=0.001..0.001 rows=1 loops=32298)
+                      Index Cond: (contract_id = lc.contract_id)
+                      Heap Fetches: 0
+                      Buffers: shared hit=64597
+Planning:
+  Buffers: shared hit=171 read=33 dirtied=5
+  I/O Timings: shared read=0.214
+Planning Time: 0.880 ms
+JIT:
+  Functions: 37
+  Options: Inlining true, Optimization true, Expressions true, Deforming true
+  Timing: Generation 0.977 ms, Inlining 53.815 ms, Optimization 62.234 ms, Emission 72.947 ms, Total 189.974 ms
+Execution Time: 538.194 ms
+--------------------------------------------------------------------------------
+Q2 исходный (коррелированный подзапрос): последний ТЁПЛЫЙ прогон
+--------------------------------------------------------------------------------
+Sort  (cost=580684.38..580726.05 rows=16667 width=161) (actual time=420.842..421.869 rows=32298 loops=1)
+  Sort Key: (rank() OVER (?)), lc.contract_id
+  Sort Method: quicksort  Memory: 3759kB
+  Buffers: shared hit=358937
+  ->  WindowAgg  (cost=290718.19..579515.63 rows=16667 width=161) (actual time=246.137..409.263 rows=32298 loops=1)
+        Buffers: shared hit=358937
+        ->  Sort  (cost=290718.19..290759.86 rows=16667 width=57) (actual time=246.024..252.262 rows=32298 loops=1)
+              Sort Key: (((0.8 * lc.loan_amount) - COALESCE((SubPlan 4), '0'::numeric))) DESC
+              Sort Method: quicksort  Memory: 2770kB
+              Buffers: shared hit=165146
+              ->  Seq Scan on loan_contract lc  (cost=0.00..289549.44 rows=16667 width=57) (actual time=120.011..235.039 rows=32298 loops=1)
+                    Filter: (COALESCE((SubPlan 5), '0'::numeric) < (0.8 * loan_amount))
+                    Rows Removed by Filter: 17702
+                    Buffers: shared hit=165146
+                    SubPlan 4
+                      ->  Aggregate  (cost=4.31..4.32 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=32298)
+                            Buffers: shared hit=64597
+                            ->  Index Only Scan using idx_collateral_contract_id on collateral c_3  (cost=0.29..4.31 rows=1 width=8) (actual time=0.001..0.001 rows=1 loops=32298)
+                                  Index Cond: (contract_id = lc.contract_id)
+                                  Heap Fetches: 0
+                                  Buffers: shared hit=64597
+                    SubPlan 5
+                      ->  Aggregate  (cost=4.31..4.32 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=50000)
+                            Buffers: shared hit=100001
+                            ->  Index Only Scan using idx_collateral_contract_id on collateral c_4  (cost=0.29..4.31 rows=1 width=8) (actual time=0.001..0.001 rows=1 loops=50000)
+                                  Index Cond: (contract_id = lc.contract_id)
+                                  Heap Fetches: 0
+                                  Buffers: shared hit=100001
+        SubPlan 1
+          ->  Aggregate  (cost=4.31..4.32 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=32298)
+                Buffers: shared hit=64597
+                ->  Index Only Scan using idx_collateral_contract_id on collateral c  (cost=0.29..4.31 rows=1 width=8) (actual time=0.001..0.001 rows=1 loops=32298)
+                      Index Cond: (contract_id = lc.contract_id)
+                      Heap Fetches: 0
+                      Buffers: shared hit=64597
+        SubPlan 2
+          ->  Aggregate  (cost=4.31..4.32 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=32298)
+                Buffers: shared hit=64597
+                ->  Index Only Scan using idx_collateral_contract_id on collateral c_1  (cost=0.29..4.31 rows=1 width=8) (actual time=0.001..0.001 rows=1 loops=32298)
+                      Index Cond: (contract_id = lc.contract_id)
+                      Heap Fetches: 0
+                      Buffers: shared hit=64597
+        SubPlan 3
+          ->  Aggregate  (cost=4.31..4.32 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=32298)
+                Buffers: shared hit=64597
+                ->  Index Only Scan using idx_collateral_contract_id on collateral c_2  (cost=0.29..4.31 rows=1 width=8) (actual time=0.001..0.001 rows=1 loops=32298)
+                      Index Cond: (contract_id = lc.contract_id)
+                      Heap Fetches: 0
+                      Buffers: shared hit=64597
+Planning Time: 0.171 ms
+JIT:
+  Functions: 37
+  Options: Inlining true, Optimization true, Expressions true, Deforming true
+  Timing: Generation 0.951 ms, Inlining 8.641 ms, Optimization 58.424 ms, Emission 52.940 ms, Total 120.957 ms
+Execution Time: 425.164 ms
+
+================================================================================
+Q2 переписанный (CTE col_sum): ХОЛОДНЫЙ прогон
+================================================================================
+Sort  (cost=6700.00..6741.66 rows=16667 width=161) (actual time=102.796..103.828 rows=32298 loops=1)
+  Sort Key: (rank() OVER (?)), lc.contract_id
+  Sort Method: quicksort  Memory: 3759kB
+  Buffers: shared hit=9 read=685
+  I/O Timings: shared read=2.728
+  ->  WindowAgg  (cost=4906.24..5531.25 rows=16667 width=161) (actual time=69.007..93.690 rows=32298 loops=1)
+        Buffers: shared hit=3 read=685
+        I/O Timings: shared read=2.728
+        ->  Sort  (cost=4906.24..4947.90 rows=16667 width=89) (actual time=68.995..72.537 rows=32298 loops=1)
+              Sort Key: (((0.8 * lc.loan_amount) - COALESCE(cs.collateral_total, '0'::numeric))) DESC
+              Sort Method: quicksort  Memory: 2920kB
+              Buffers: shared hit=3 read=685
+              I/O Timings: shared read=2.728
+              ->  Hash Left Join  (cost=2474.88..3737.49 rows=16667 width=89) (actual time=28.385..57.263 rows=32298 loops=1)
+                    Hash Cond: (lc.contract_id = cs.contract_id)
+                    Filter: (COALESCE(cs.collateral_total, '0'::numeric) < (0.8 * lc.loan_amount))
+                    Rows Removed by Filter: 17702
+                    Buffers: shared read=685
+                    I/O Timings: shared read=2.728
+                    ->  Seq Scan on loan_contract lc  (cost=0.00..1048.00 rows=50000 width=25) (actual time=0.012..4.890 rows=50000 loops=1)
+                          Buffers: shared read=548
+                          I/O Timings: shared read=1.982
+                    ->  Hash  (cost=2037.02..2037.02 rows=35029 width=36) (actual time=28.191..28.194 rows=35029 loops=1)
+                          Buckets: 65536  Batches: 1  Memory Usage: 2153kB
+                          Buffers: shared read=137
+                          I/O Timings: shared read=0.746
+                          ->  Subquery Scan on cs  (cost=0.29..2037.02 rows=35029 width=36) (actual time=0.048..21.322 rows=35029 loops=1)
+                                Buffers: shared read=137
+                                I/O Timings: shared read=0.746
+                                ->  GroupAggregate  (cost=0.29..1686.73 rows=35029 width=36) (actual time=0.047..19.106 rows=35029 loops=1)
+                                      Group Key: collateral.contract_id
+                                      Buffers: shared read=137
+                                      I/O Timings: shared read=0.746
+                                      ->  Index Only Scan using idx_collateral_contract_id on collateral  (cost=0.29..1073.72 rows=35029 width=12) (actual time=0.039..4.098 rows=35029 loops=1)
+                                            Heap Fetches: 0
+                                            Buffers: shared read=137
+                                            I/O Timings: shared read=0.746
+Planning:
+  Buffers: shared hit=183 read=34
+  I/O Timings: shared read=0.159
+Planning Time: 0.605 ms
+Execution Time: 106.088 ms
+--------------------------------------------------------------------------------
+Q2 переписанный (CTE col_sum): последний ТЁПЛЫЙ прогон
+--------------------------------------------------------------------------------
+Sort  (cost=6700.00..6741.66 rows=16667 width=161) (actual time=95.191..96.211 rows=32298 loops=1)
+  Sort Key: (rank() OVER (?)), lc.contract_id
+  Sort Method: quicksort  Memory: 3759kB
+  Buffers: shared hit=685
+  ->  WindowAgg  (cost=4906.24..5531.25 rows=16667 width=161) (actual time=59.809..85.951 rows=32298 loops=1)
+        Buffers: shared hit=685
+        ->  Sort  (cost=4906.24..4947.90 rows=16667 width=89) (actual time=59.795..64.304 rows=32298 loops=1)
+              Sort Key: (((0.8 * lc.loan_amount) - COALESCE(cs.collateral_total, '0'::numeric))) DESC
+              Sort Method: quicksort  Memory: 2920kB
+              Buffers: shared hit=685
+              ->  Hash Left Join  (cost=2474.88..3737.49 rows=16667 width=89) (actual time=23.455..48.288 rows=32298 loops=1)
+                    Hash Cond: (lc.contract_id = cs.contract_id)
+                    Filter: (COALESCE(cs.collateral_total, '0'::numeric) < (0.8 * lc.loan_amount))
+                    Rows Removed by Filter: 17702
+                    Buffers: shared hit=685
+                    ->  Seq Scan on loan_contract lc  (cost=0.00..1048.00 rows=50000 width=25) (actual time=0.006..2.361 rows=50000 loops=1)
+                          Buffers: shared hit=548
+                    ->  Hash  (cost=2037.02..2037.02 rows=35029 width=36) (actual time=23.420..23.422 rows=35029 loops=1)
+                          Buckets: 65536  Batches: 1  Memory Usage: 2153kB
+                          Buffers: shared hit=137
+                          ->  Subquery Scan on cs  (cost=0.29..2037.02 rows=35029 width=36) (actual time=0.018..19.163 rows=35029 loops=1)
+                                Buffers: shared hit=137
+                                ->  GroupAggregate  (cost=0.29..1686.73 rows=35029 width=36) (actual time=0.018..17.010 rows=35029 loops=1)
+                                      Group Key: collateral.contract_id
+                                      Buffers: shared hit=137
+                                      ->  Index Only Scan using idx_collateral_contract_id on collateral  (cost=0.29..1073.72 rows=35029 width=12) (actual time=0.012..2.640 rows=35029 loops=1)
+                                            Heap Fetches: 0
+                                            Buffers: shared hit=137
+Planning Time: 0.158 ms
+Execution Time: 98.475 ms
+
+================================================================================
+Q4: ХОЛОДНЫЙ прогон
+================================================================================
+WindowAgg  (cost=8953.28..9082.65 rows=3044 width=92) (actual time=28.342..30.129 rows=9 loops=1)
+  Buffers: shared hit=5 read=555
+  I/O Timings: shared read=2.724
+  ->  Sort  (cost=8953.28..8960.89 rows=3044 width=28) (actual time=28.315..30.085 rows=9 loops=1)
+        Sort Key: ((date_trunc('month'::text, (p.due_date)::timestamp with time zone))::date)
+        Sort Method: quicksort  Memory: 25kB
+        Buffers: shared hit=5 read=555
+        I/O Timings: shared read=2.724
+        ->  Finalize HashAggregate  (cost=8723.89..8777.16 rows=3044 width=28) (actual time=28.277..30.065 rows=9 loops=1)
+              Group Key: ((date_trunc('month'::text, (p.due_date)::timestamp with time zone))::date)
+              Batches: 1  Memory Usage: 121kB
+              Buffers: shared hit=2 read=555
+              I/O Timings: shared read=2.724
+              ->  Gather  (cost=8000.94..8663.01 rows=6088 width=28) (actual time=28.059..30.003 rows=27 loops=1)
+                    Workers Planned: 2
+                    Workers Launched: 2
+                    Buffers: shared hit=2 read=555
+                    I/O Timings: shared read=2.724
+                    ->  Partial HashAggregate  (cost=7000.94..7054.21 rows=3044 width=28) (actual time=26.256..26.271 rows=9 loops=3)
+                          Group Key: (date_trunc('month'::text, (p.due_date)::timestamp with time zone))::date
+                          Batches: 1  Memory Usage: 121kB
+                          Buffers: shared hit=2 read=555
+                          I/O Timings: shared read=2.724
+                          Worker 0:  Batches: 1  Memory Usage: 121kB
+                          Worker 1:  Batches: 1  Memory Usage: 121kB
+                          ->  Parallel Index Only Scan using idx_installments_contract_due on installments_payments p  (cost=0.42..5149.53 rows=82285 width=12) (actual time=0.071..18.359 rows=66667 loops=3)
+                                Index Cond: (due_date <= CURRENT_DATE)
+                                Heap Fetches: 0
+                                Buffers: shared hit=2 read=555
+                                I/O Timings: shared read=2.724
+Planning:
+  Buffers: shared hit=131 read=28 dirtied=2
+  I/O Timings: shared read=0.138
+Planning Time: 0.517 ms
+Execution Time: 30.285 ms
+--------------------------------------------------------------------------------
+Q4: последний ТЁПЛЫЙ прогон
+--------------------------------------------------------------------------------
+WindowAgg  (cost=8953.28..9082.65 rows=3044 width=92) (actual time=26.364..27.888 rows=9 loops=1)
+  Buffers: shared hit=557
+  ->  Sort  (cost=8953.28..8960.89 rows=3044 width=28) (actual time=26.346..27.857 rows=9 loops=1)
+        Sort Key: ((date_trunc('month'::text, (p.due_date)::timestamp with time zone))::date)
+        Sort Method: quicksort  Memory: 25kB
+        Buffers: shared hit=557
+        ->  Finalize HashAggregate  (cost=8723.89..8777.16 rows=3044 width=28) (actual time=26.328..27.849 rows=9 loops=1)
+              Group Key: ((date_trunc('month'::text, (p.due_date)::timestamp with time zone))::date)
+              Batches: 1  Memory Usage: 121kB
+              Buffers: shared hit=557
+              ->  Gather  (cost=8000.94..8663.01 rows=6088 width=28) (actual time=26.200..27.827 rows=26 loops=1)
+                    Workers Planned: 2
+                    Workers Launched: 2
+                    Buffers: shared hit=557
+                    ->  Partial HashAggregate  (cost=7000.94..7054.21 rows=3044 width=28) (actual time=24.219..24.228 rows=9 loops=3)
+                          Group Key: (date_trunc('month'::text, (p.due_date)::timestamp with time zone))::date
+                          Batches: 1  Memory Usage: 121kB
+                          Buffers: shared hit=557
+                          Worker 0:  Batches: 1  Memory Usage: 121kB
+                          Worker 1:  Batches: 1  Memory Usage: 121kB
+                          ->  Parallel Index Only Scan using idx_installments_contract_due on installments_payments p  (cost=0.42..5149.53 rows=82285 width=12) (actual time=0.035..16.646 rows=66667 loops=3)
+                                Index Cond: (due_date <= CURRENT_DATE)
+                                Heap Fetches: 0
+                                Buffers: shared hit=557
+Planning Time: 0.159 ms
+Execution Time: 27.961 ms
+
+================================================================================
+Q6: ХОЛОДНЫЙ прогон
+================================================================================
+WindowAgg  (cost=10643.79..10716.24 rows=547 width=144) (actual time=215.039..215.054 rows=6 loops=1)
+  Buffers: shared hit=140455 read=3783, temp read=390 written=391
+  I/O Timings: shared read=23.831, temp read=0.377 write=0.990
+  ->  GroupAggregate  (cost=10643.79..10697.09 rows=547 width=112) (actual time=206.860..215.031 rows=6 loops=1)
+        Group Key: (CASE WHEN (COALESCE(r.refused_cnt, '0'::bigint) = 0) THEN '0 отказов'::text WHEN (r.refused_cnt = 1) THEN '1 отказ'::text ELSE '2+ отказов'::text END), (CASE WHEN (COALESCE((max(b.credit_day_overdue)), 0) > 0) THEN 'есть просрочка в бюро'::text ELSE 'нет просрочки в бюро'::text END)
+        Filter: (count(*) >= 5)
+        Buffers: shared hit=140455 read=3783, temp read=390 written=391
+        I/O Timings: shared read=23.831, temp read=0.377 write=0.990
+        ->  Sort  (cost=10643.79..10647.89 rows=1640 width=66) (actual time=206.787..210.239 rows=47097 loops=1)
+              Sort Key: (CASE WHEN (COALESCE(r.refused_cnt, '0'::bigint) = 0) THEN '0 отказов'::text WHEN (r.refused_cnt = 1) THEN '1 отказ'::text ELSE '2+ отказов'::text END), (CASE WHEN (COALESCE((max(b.credit_day_overdue)), 0) > 0) THEN 'есть просрочка в бюро'::text ELSE 'нет просрочки в бюро'::text END)
+              Sort Method: external merge  Disk: 3120kB
+              Buffers: shared hit=140455 read=3783, temp read=390 written=391
+              I/O Timings: shared read=23.831, temp read=0.377 write=0.990
+              ->  Hash Left Join  (cost=9793.66..10556.22 rows=1640 width=66) (actual time=163.704..195.996 rows=47097 loops=1)
+                    Hash Cond: (a.client_id = r.client_id)
+                    Buffers: shared hit=140452 read=3783
+                    I/O Timings: shared read=23.831
+                    ->  Hash Right Join  (cost=7714.47..8460.43 rows=1640 width=10) (actual time=147.418..170.284 rows=47097 loops=1)
+                          Hash Cond: (b.client_id = a.client_id)
+                          Buffers: shared hit=140451 read=3704
+                          I/O Timings: shared read=23.531
+                          ->  HashAggregate  (cost=5888.18..6197.99 rows=30981 width=8) (actual time=70.366..78.158 rows=42851 loops=1)
+                                Group Key: b.client_id
+                                Batches: 1  Memory Usage: 4369kB
+                                Buffers: shared read=2315
+                                I/O Timings: shared read=15.060
+                                ->  Seq Scan on bureau b  (cost=0.00..4697.12 rows=238212 width=8) (actual time=0.064..28.140 rows=238212 loops=1)
+                                      Buffers: shared read=2315
+                                      I/O Timings: shared read=15.060
+                          ->  Hash  (cost=1805.79..1805.79 rows=1640 width=6) (actual time=77.037..77.041 rows=47097 loops=1)
+                                Buckets: 65536 (originally 2048)  Batches: 1 (originally 1)  Memory Usage: 2352kB
+                                Buffers: shared hit=140451 read=1389
+                                I/O Timings: shared read=8.472
+                                ->  Nested Loop  (cost=3.14..1805.79 rows=1640 width=6) (actual time=0.080..69.907 rows=47097 loops=1)
+                                      Buffers: shared hit=140451 read=1389
+                                      I/O Timings: shared read=8.472
+                                      ->  Hash Join  (cost=2.85..1190.76 rows=1640 width=4) (actual time=0.065..16.308 rows=47097 loops=1)
+                                            Hash Cond: (lc.status_ref_id = st.ref_id)
+                                            Join Filter: (((st.code)::text = 'закрыт'::text) OR (lc.issue_date <= (CURRENT_DATE - 180)))
+                                            Rows Removed by Join Filter: 535
+                                            Buffers: shared read=549
+                                            I/O Timings: shared read=2.504
+                                            ->  Seq Scan on loan_contract lc  (cost=0.00..1048.00 rows=50000 width=12) (actual time=0.028..5.716 rows=50000 loops=1)
+                                                  Buffers: shared read=548
+                                                  I/O Timings: shared read=2.500
+                                            ->  Hash  (cost=2.80..2.80 rows=4 width=17) (actual time=0.024..0.025 rows=3 loops=1)
+                                                  Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                                  Buffers: shared read=1
+                                                  I/O Timings: shared read=0.004
+                                                  ->  Seq Scan on ref_dictionary st  (cost=0.00..2.80 rows=4 width=17) (actual time=0.012..0.019 rows=3 loops=1)
+                                                        Filter: (((code)::text <> 'ожидает утверждения'::text) AND ((category)::text = 'loan_status'::text))
+                                                        Rows Removed by Filter: 117
+                                                        Buffers: shared read=1
+                                                        I/O Timings: shared read=0.004
+                                      ->  Index Scan using pk_application on application a  (cost=0.29..0.38 rows=1 width=10) (actual time=0.001..0.001 rows=1 loops=47097)
+                                            Index Cond: (application_id = lc.application_id)
+                                            Buffers: shared hit=140451 read=840
+                                            I/O Timings: shared read=5.967
+                    ->  Hash  (cost=2055.29..2055.29 rows=1911 width=12) (actual time=16.248..16.251 rows=16232 loops=1)
+                          Buckets: 16384 (originally 2048)  Batches: 1 (originally 1)  Memory Usage: 826kB
+                          Buffers: shared hit=1 read=79
+                          I/O Timings: shared read=0.300
+                          ->  Subquery Scan on r  (cost=2017.07..2055.29 rows=1911 width=12) (actual time=11.837..14.727 rows=16232 loops=1)
+                                Buffers: shared hit=1 read=79
+                                I/O Timings: shared read=0.300
+                                ->  HashAggregate  (cost=2017.07..2036.18 rows=1911 width=12) (actual time=11.836..13.667 rows=16232 loops=1)
+                                      Group Key: pa.client_id
+                                      Batches: 1  Memory Usage: 1809kB
+                                      Buffers: shared hit=1 read=79
+                                      I/O Timings: shared read=0.300
+                                      ->  Nested Loop  (cost=0.42..2007.52 rows=1911 width=4) (actual time=0.096..5.775 rows=39777 loops=1)
+                                            Buffers: shared hit=1 read=79
+                                            I/O Timings: shared read=0.300
+                                            ->  Seq Scan on ref_dictionary ps  (cost=0.00..2.80 rows=1 width=4) (actual time=0.014..0.020 rows=1 loops=1)
+                                                  Filter: (((category)::text = 'prev_contract_status'::text) AND ((code)::text = 'Refused'::text))
+                                                  Rows Removed by Filter: 119
+                                                  Buffers: shared hit=1
+                                            ->  Index Only Scan using idx_prev_app_status_client on previous_application pa  (cost=0.42..1431.52 rows=57320 width=8) (actual time=0.079..3.352 rows=39777 loops=1)
+                                                  Index Cond: (status_ref_id = ps.ref_id)
+                                                  Heap Fetches: 0
+                                                  Buffers: shared read=79
+                                                  I/O Timings: shared read=0.300
+Planning:
+  Buffers: shared hit=363 read=61 dirtied=1
+  I/O Timings: shared read=0.313
+Planning Time: 1.517 ms
+Execution Time: 216.726 ms
+--------------------------------------------------------------------------------
+Q6: последний ТЁПЛЫЙ прогон
+--------------------------------------------------------------------------------
+WindowAgg  (cost=10643.79..10716.24 rows=547 width=144) (actual time=186.812..186.826 rows=6 loops=1)
+  Buffers: shared hit=144235, temp read=390 written=391
+  I/O Timings: temp read=0.387 write=0.887
+  ->  GroupAggregate  (cost=10643.79..10697.09 rows=547 width=112) (actual time=178.177..186.802 rows=6 loops=1)
+        Group Key: (CASE WHEN (COALESCE(r.refused_cnt, '0'::bigint) = 0) THEN '0 отказов'::text WHEN (r.refused_cnt = 1) THEN '1 отказ'::text ELSE '2+ отказов'::text END), (CASE WHEN (COALESCE((max(b.credit_day_overdue)), 0) > 0) THEN 'есть просрочка в бюро'::text ELSE 'нет просрочки в бюро'::text END)
+        Filter: (count(*) >= 5)
+        Buffers: shared hit=144235, temp read=390 written=391
+        I/O Timings: temp read=0.387 write=0.887
+        ->  Sort  (cost=10643.79..10647.89 rows=1640 width=66) (actual time=178.102..181.869 rows=47097 loops=1)
+              Sort Key: (CASE WHEN (COALESCE(r.refused_cnt, '0'::bigint) = 0) THEN '0 отказов'::text WHEN (r.refused_cnt = 1) THEN '1 отказ'::text ELSE '2+ отказов'::text END), (CASE WHEN (COALESCE((max(b.credit_day_overdue)), 0) > 0) THEN 'есть просрочка в бюро'::text ELSE 'нет просрочки в бюро'::text END)
+              Sort Method: external merge  Disk: 3120kB
+              Buffers: shared hit=144235, temp read=390 written=391
+              I/O Timings: temp read=0.387 write=0.887
+              ->  Hash Left Join  (cost=9793.66..10556.22 rows=1640 width=66) (actual time=130.165..166.014 rows=47097 loops=1)
+                    Hash Cond: (a.client_id = r.client_id)
+                    Buffers: shared hit=144235
+                    ->  Hash Right Join  (cost=7714.47..8460.43 rows=1640 width=10) (actual time=114.695..139.749 rows=47097 loops=1)
+                          Hash Cond: (b.client_id = a.client_id)
+                          Buffers: shared hit=144155
+                          ->  HashAggregate  (cost=5888.18..6197.99 rows=30981 width=8) (actual time=50.560..59.023 rows=42851 loops=1)
+                                Group Key: b.client_id
+                                Batches: 1  Memory Usage: 4369kB
+                                Buffers: shared hit=2315
+                                ->  Seq Scan on bureau b  (cost=0.00..4697.12 rows=238212 width=8) (actual time=0.011..10.412 rows=238212 loops=1)
+                                      Buffers: shared hit=2315
+                          ->  Hash  (cost=1805.79..1805.79 rows=1640 width=6) (actual time=64.128..64.131 rows=47097 loops=1)
+                                Buckets: 65536 (originally 2048)  Batches: 1 (originally 1)  Memory Usage: 2352kB
+                                Buffers: shared hit=141840
+                                ->  Nested Loop  (cost=3.14..1805.79 rows=1640 width=6) (actual time=0.032..57.554 rows=47097 loops=1)
+                                      Buffers: shared hit=141840
+                                      ->  Hash Join  (cost=2.85..1190.76 rows=1640 width=4) (actual time=0.024..13.002 rows=47097 loops=1)
+                                            Hash Cond: (lc.status_ref_id = st.ref_id)
+                                            Join Filter: (((st.code)::text = 'закрыт'::text) OR (lc.issue_date <= (CURRENT_DATE - 180)))
+                                            Rows Removed by Join Filter: 535
+                                            Buffers: shared hit=549
+                                            ->  Seq Scan on loan_contract lc  (cost=0.00..1048.00 rows=50000 width=12) (actual time=0.006..2.853 rows=50000 loops=1)
+                                                  Buffers: shared hit=548
+                                            ->  Hash  (cost=2.80..2.80 rows=4 width=17) (actual time=0.014..0.015 rows=3 loops=1)
+                                                  Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                                  Buffers: shared hit=1
+                                                  ->  Seq Scan on ref_dictionary st  (cost=0.00..2.80 rows=4 width=17) (actual time=0.005..0.011 rows=3 loops=1)
+                                                        Filter: (((code)::text <> 'ожидает утверждения'::text) AND ((category)::text = 'loan_status'::text))
+                                                        Rows Removed by Filter: 117
+                                                        Buffers: shared hit=1
+                                      ->  Index Scan using pk_application on application a  (cost=0.29..0.38 rows=1 width=10) (actual time=0.001..0.001 rows=1 loops=47097)
+                                            Index Cond: (application_id = lc.application_id)
+                                            Buffers: shared hit=141291
+                    ->  Hash  (cost=2055.29..2055.29 rows=1911 width=12) (actual time=15.443..15.446 rows=16232 loops=1)
+                          Buckets: 16384 (originally 2048)  Batches: 1 (originally 1)  Memory Usage: 826kB
+                          Buffers: shared hit=80
+                          ->  Subquery Scan on r  (cost=2017.07..2055.29 rows=1911 width=12) (actual time=11.022..14.068 rows=16232 loops=1)
+                                Buffers: shared hit=80
+                                ->  HashAggregate  (cost=2017.07..2036.18 rows=1911 width=12) (actual time=11.020..13.006 rows=16232 loops=1)
+                                      Group Key: pa.client_id
+                                      Batches: 1  Memory Usage: 1809kB
+                                      Buffers: shared hit=80
+                                      ->  Nested Loop  (cost=0.42..2007.52 rows=1911 width=4) (actual time=0.043..4.833 rows=39777 loops=1)
+                                            Buffers: shared hit=80
+                                            ->  Seq Scan on ref_dictionary ps  (cost=0.00..2.80 rows=1 width=4) (actual time=0.015..0.037 rows=1 loops=1)
+                                                  Filter: (((category)::text = 'prev_contract_status'::text) AND ((code)::text = 'Refused'::text))
+                                                  Rows Removed by Filter: 119
+                                                  Buffers: shared hit=1
+                                            ->  Index Only Scan using idx_prev_app_status_client on previous_application pa  (cost=0.42..1431.52 rows=57320 width=8) (actual time=0.025..2.635 rows=39777 loops=1)
+                                                  Index Cond: (status_ref_id = ps.ref_id)
+                                                  Heap Fetches: 0
+                                                  Buffers: shared hit=79
+Planning:
+  Buffers: shared hit=12
+Planning Time: 0.610 ms
+Execution Time: 187.475 ms
+
+================================================================================
+Q_BORROWER (client_id=1000): ХОЛОДНЫЙ прогон
+================================================================================
+Nested Loop Left Join  (cost=1.63..33.75 rows=1 width=70) (actual time=0.197..0.199 rows=1 loops=1)
+  Buffers: shared hit=1 read=15
+  I/O Timings: shared read=0.116
+  InitPlan 2 (returns $1)
+    ->  Result  (cost=0.46..0.47 rows=1 width=2) (actual time=0.040..0.040 rows=1 loops=1)
+          Buffers: shared read=4
+          I/O Timings: shared read=0.020
+          InitPlan 1 (returns $0)
+            ->  Limit  (cost=0.41..0.46 rows=1 width=2) (actual time=0.038..0.039 rows=1 loops=1)
+                  Buffers: shared read=4
+                  I/O Timings: shared read=0.020
+                  ->  Index Only Scan Backward using idx_client_fin_year_profit on client_financials  (cost=0.41..2098.25 rows=50030 width=2) (actual time=0.037..0.037 rows=1 loops=1)
+                        Index Cond: (fiscal_year IS NOT NULL)
+                        Heap Fetches: 0
+                        Buffers: shared read=4
+                        I/O Timings: shared read=0.020
+  ->  Nested Loop Left Join  (cost=0.58..16.63 rows=1 width=30) (actual time=0.086..0.087 rows=1 loops=1)
+        Buffers: shared read=10
+        I/O Timings: shared read=0.049
+        ->  Index Scan using pk_client on client c  (cost=0.29..8.31 rows=1 width=12) (actual time=0.023..0.024 rows=1 loops=1)
+              Index Cond: (client_id = 1000)
+              Buffers: shared read=3
+              I/O Timings: shared read=0.016
+        ->  Index Scan using pk_client_financials on client_financials f  (cost=0.29..8.31 rows=1 width=22) (actual time=0.020..0.020 rows=1 loops=1)
+              Index Cond: ((client_id = 1000) AND (fiscal_year = $1))
+              Buffers: shared read=3
+              I/O Timings: shared read=0.013
+  ->  GroupAggregate  (cost=0.58..16.64 rows=1 width=44) (actual time=0.108..0.109 rows=1 loops=1)
+        Buffers: shared hit=1 read=5
+        I/O Timings: shared read=0.067
+        ->  Nested Loop  (cost=0.58..16.62 rows=1 width=11) (actual time=0.101..0.101 rows=1 loops=1)
+              Buffers: shared hit=1 read=5
+              I/O Timings: shared read=0.067
+              ->  Index Scan using idx_application_client_id on application a  (cost=0.29..8.31 rows=1 width=8) (actual time=0.021..0.021 rows=1 loops=1)
+                    Index Cond: (client_id = 1000)
+                    Buffers: shared read=3
+                    I/O Timings: shared read=0.015
+              ->  Index Scan using uq_contract_application on loan_contract lc  (cost=0.29..8.31 rows=1 width=11) (actual time=0.078..0.079 rows=1 loops=1)
+                    Index Cond: (application_id = a.application_id)
+                    Filter: (outstanding_amount > '0'::numeric)
+                    Buffers: shared hit=1 read=2
+                    I/O Timings: shared read=0.052
+Planning:
+  Buffers: shared hit=293 read=55 dirtied=2
+  I/O Timings: shared read=0.337
+Planning Time: 1.290 ms
+Execution Time: 0.275 ms
+--------------------------------------------------------------------------------
+Q_BORROWER (client_id=1000): последний ТЁПЛЫЙ прогон
+--------------------------------------------------------------------------------
+Nested Loop Left Join  (cost=1.63..33.75 rows=1 width=70) (actual time=0.071..0.072 rows=1 loops=1)
+  Buffers: shared hit=16
+  InitPlan 2 (returns $1)
+    ->  Result  (cost=0.46..0.47 rows=1 width=2) (actual time=0.008..0.009 rows=1 loops=1)
+          Buffers: shared hit=4
+          InitPlan 1 (returns $0)
+            ->  Limit  (cost=0.41..0.46 rows=1 width=2) (actual time=0.007..0.007 rows=1 loops=1)
+                  Buffers: shared hit=4
+                  ->  Index Only Scan Backward using idx_client_fin_year_profit on client_financials  (cost=0.41..2098.25 rows=50030 width=2) (actual time=0.006..0.007 rows=1 loops=1)
+                        Index Cond: (fiscal_year IS NOT NULL)
+                        Heap Fetches: 0
+                        Buffers: shared hit=4
+  ->  Nested Loop Left Join  (cost=0.58..16.63 rows=1 width=30) (actual time=0.025..0.025 rows=1 loops=1)
+        Buffers: shared hit=10
+        ->  Index Scan using pk_client on client c  (cost=0.29..8.31 rows=1 width=12) (actual time=0.011..0.011 rows=1 loops=1)
+              Index Cond: (client_id = 1000)
+              Buffers: shared hit=3
+        ->  Index Scan using pk_client_financials on client_financials f  (cost=0.29..8.31 rows=1 width=22) (actual time=0.003..0.003 rows=1 loops=1)
+              Index Cond: ((client_id = 1000) AND (fiscal_year = $1))
+              Buffers: shared hit=3
+  ->  GroupAggregate  (cost=0.58..16.64 rows=1 width=44) (actual time=0.045..0.045 rows=1 loops=1)
+        Buffers: shared hit=6
+        ->  Nested Loop  (cost=0.58..16.62 rows=1 width=11) (actual time=0.040..0.041 rows=1 loops=1)
+              Buffers: shared hit=6
+              ->  Index Scan using idx_application_client_id on application a  (cost=0.29..8.31 rows=1 width=8) (actual time=0.005..0.006 rows=1 loops=1)
+                    Index Cond: (client_id = 1000)
+                    Buffers: shared hit=3
+              ->  Index Scan using uq_contract_application on loan_contract lc  (cost=0.29..8.31 rows=1 width=11) (actual time=0.034..0.034 rows=1 loops=1)
+                    Index Cond: (application_id = a.application_id)
+                    Filter: (outstanding_amount > '0'::numeric)
+                    Buffers: shared hit=3
+Planning:
+  Buffers: shared hit=12
+Planning Time: 0.234 ms
+Execution Time: 0.111 ms

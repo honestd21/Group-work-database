@@ -45,3 +45,4 @@ pgdata/
 # --- Системные файлы ---
 .DS_Store
 Thumbs.db
+!docs/stage7/*.csv

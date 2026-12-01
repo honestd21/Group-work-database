@@ -8,7 +8,7 @@
 -- Соответствие заданию:
 --   Q1  CTE + JOIN: ТОП-5 заёмщиков по чистой прибыли за последний год
 --       с суммой непогашенных кредитов                       (обязательный 1)
---   Q2  подзапрос + оконная функция: договоры с обеспечением < 80 %
+--   Q2  CTE + оконная функция: договоры с обеспечением < 80 %
 --       суммы кредита                                        (обязательный 2)
 --   Q3  JOIN + GROUP BY: статистика по статусам договоров    (на выбор, 3)
 --   Q4  оконные функции: доля просрочек по платежам текущих договоров
@@ -53,8 +53,8 @@ SET search_path = credit;
 -- Договоры клиента находятся через application.client_id, поэтому у клиента
 -- может быть несколько договоров. Заёмщик без непогашенных договоров
 -- остаётся в выдаче с нулевым долгом (LEFT JOIN + COALESCE).
--- Индекс: idx_client_fin_year_profit (fiscal_year, net_profit DESC) даёт
--- выборку верхних строк за год без полной сортировки.
+-- Индекс: idx_client_fin_year_profit (fiscal_year, net_profit DESC, client_id)
+-- INCLUDE (revenue) даёт выборку верхних строк за год без полной сортировки.
 -- =====================================================================
 WITH last_year AS (
     SELECT max(fiscal_year) AS fy
@@ -75,10 +75,10 @@ debt AS (
            count(*)                   AS contracts_cnt,
            sum(lc.outstanding_amount) AS outstanding_total
     FROM top5 t
-    JOIN application    a  ON a.client_id    = t.client_id
+    JOIN application    a  ON a.client_id       = t.client_id
     JOIN loan_contract  lc ON lc.application_id = a.application_id
-    JOIN ref_dictionary s  ON s.ref_id       = lc.status_ref_id
-                          AND s.category     = 'loan_status'
+    JOIN ref_dictionary s  ON s.ref_id          = lc.status_ref_id
+                          AND s.category        = 'loan_status'
     WHERE s.code IN ('действует', 'просрочен')
     GROUP BY a.client_id
 )
@@ -94,23 +94,28 @@ ORDER BY t.net_profit DESC, t.client_id;
 
 -- =====================================================================
 -- Q2. Договоры, где сумма обеспечения меньше 80 % суммы кредита
---     (подзапрос + оконная функция)
+--     (CTE + оконная функция)
 -- Цель: выявить недообеспеченные кредиты. Договоры без залога тоже попадают
 -- в выборку (обеспечение = 0): норма «не меньше 80 %» описана в
 -- tables_overview.md, п. 2.7; на уровне триггера это не блокируется.
--- Коррелированный подзапрос суммирует залог по договору (индекс
+-- CTE col_sum суммирует залог по договору (покрывающий индекс
 -- idx_collateral_contract_id), оконная функция RANK ранжирует договоры
 -- по размеру недостающего обеспечения.
 -- =====================================================================
-WITH coverage AS (
+WITH col_sum AS (
+    SELECT contract_id,
+           sum(appraised_value) AS collateral_total
+    FROM collateral
+    GROUP BY contract_id
+),
+coverage AS (
     SELECT lc.contract_id,
            lc.application_id,
            lc.contract_number,
            lc.loan_amount,
-           COALESCE((SELECT sum(c.appraised_value)
-                     FROM collateral c
-                     WHERE c.contract_id = lc.contract_id), 0) AS collateral_total
+           COALESCE(cs.collateral_total, 0) AS collateral_total
     FROM loan_contract lc
+    LEFT JOIN col_sum cs ON cs.contract_id = lc.contract_id
 )
 SELECT cv.contract_id,
        cv.contract_number,
@@ -157,8 +162,8 @@ ORDER BY contracts_cnt DESC, st.code, ct.code;
 -- просрочка (> 90 дней) использует то же правило, что fn_refresh_target
 -- при переводе application.target в 1. Оконная функция AVG считает
 -- скользящее среднее доли просрочек за три месяца.
--- Условие contract_id IS NOT NULL нужно и для частичного индекса
--- idx_installments_contract: платежи по прошлым кредитам в него не входят.
+-- Условие contract_id IS NOT NULL нужно и для частичного покрывающего индекса
+-- idx_installments_contract_due: платежи по прошлым кредитам в него не входят.
 -- =====================================================================
 WITH monthly AS (
     SELECT date_trunc('month', p.due_date)::date                       AS due_month,
@@ -200,10 +205,10 @@ SELECT v.age_group,
        sum(a.target)                             AS problem_cnt,
        round(100.0 * avg(a.target), 2)           AS problem_pct
 FROM application a
-JOIN v_client_anon  v  ON v.client_id      = a.client_id
+JOIN v_client_anon  v  ON v.client_id       = a.client_id
 JOIN loan_contract  lc ON lc.application_id = a.application_id
-JOIN ref_dictionary st ON st.ref_id        = lc.status_ref_id
-                      AND st.category      = 'loan_status'
+JOIN ref_dictionary st ON st.ref_id         = lc.status_ref_id
+                      AND st.category       = 'loan_status'
 WHERE st.code <> 'ожидает утверждения'
   AND (st.code = 'закрыт' OR lc.issue_date <= current_date - 180)
 GROUP BY v.age_group, v.occupation_group
@@ -249,8 +254,8 @@ SELECT CASE WHEN COALESCE(r.refused_cnt, 0) = 0 THEN '0 отказов'
                    / sum(count(*))      OVER (), 2)        AS overall_problem_pct
 FROM application a
 JOIN loan_contract  lc ON lc.application_id = a.application_id
-JOIN ref_dictionary st ON st.ref_id        = lc.status_ref_id
-                      AND st.category      = 'loan_status'
+JOIN ref_dictionary st ON st.ref_id         = lc.status_ref_id
+                      AND st.category       = 'loan_status'
 LEFT JOIN refusals       r  ON r.client_id  = a.client_id
 LEFT JOIN bureau_overdue bo ON bo.client_id = a.client_id
 WHERE st.code <> 'ожидает утверждения'
@@ -278,7 +283,7 @@ ORDER BY 1, 2;
 -- бюро) должны совпадать с fn_credit_risk_level (triggers_functions.sql).
 -- Кредитная нагрузка в бюро показана отдельным столбцом и в риск не входит.
 -- =====================================================================
- SET ROLE schema_owner; 
+SET ROLE schema_owner;
 
 DROP MATERIALIZED VIEW IF EXISTS mv_borrower_risk;
 
@@ -346,7 +351,7 @@ COMMENT ON MATERIALIZED VIEW mv_borrower_risk IS
 
 -- Право чтения выдаётся сразу после создания витрины (db_roles.md, раздел 6).
 -- Права на REFRESH нет ни у одной бизнес-роли.
- GRANT SELECT ON mv_borrower_risk TO data_analyst;
+GRANT SELECT ON mv_borrower_risk TO data_analyst;
 
 -- Уникальный индекс обязателен для REFRESH ... CONCURRENTLY, который выполняет
 -- fn_refresh_borrower_risk (triggers_functions.sql): без него обновление
