@@ -21,9 +21,9 @@ db_access.py: доступ к БД потребительского кредит
 Допущения:
   1. Параметры подключения берутся из переменных окружения или из python/.env
      (шаблон python/.env.example). Пароль в коде и в git не хранится.
-  2. Имя схемы берётся из DB_SCHEMA (по умолчанию credit, как в access_matrix
-     2.4). Внимание: schema.sql создаёт таблицы в public. Схема в schema.sql,
-     roles.sql и .env должна быть одна и та же, это решает группа.
+  2. Имя схемы берётся из DB_SCHEMA (по умолчанию credit: в этой схеме schema.sql
+     создаёт таблицы, а roles.sql выдаёт права, см. access_matrix 2.4). Менять
+     DB_SCHEMA нужно только при нестандартном имени схемы в schema.sql и roles.sql.
   3. Чтение идёт в режиме read-only (случайная запись отклоняется самой СУБД).
   4. Под какой ролью что работает (access_matrix 2.2 и 2.4):
        borrower N            credit_manager, underwriter (читают таблицу client)
@@ -37,7 +37,7 @@ db_access.py: доступ к БД потребительского кредит
        quality               владелец схемы; под бизнес-ролями закрытые
                              таблицы получат статус NO_ACCESS (это не ошибка)
        pattern-demo          владелец схемы (нужен LOCK TABLE client)
-     Подробнее и с готовым SQL для администратора: docs/stage6_dependencies.md.
+     Права ролей: docs/analysis/access_matrix.md (этапы 2.2 и 2.4).
   5. Staging использует временные таблицы: роли нужен GRANT TEMPORARY ON
      DATABASE (после REVOKE ALL ... FROM PUBLIC он отозван).
   6. Загрузка запускает триггеры: аудит (4.3) запишет строки в audit_log, а
@@ -195,7 +195,7 @@ def _explain_db_error(e: psycopg.Error) -> str:
     detail = d.constraint_name or d.column_name or d.message_primary or str(e).splitlines()[0]
     hint = ""
     if e.sqlstate == "42501" and "temporary" in str(e).lower():
-        hint = " (нужен GRANT TEMPORARY ON DATABASE, см. docs/stage6_dependencies.md)"
+        hint = " (нужен GRANT TEMPORARY ON DATABASE для этой роли)"
     return f"{kind}: {detail}{hint}"
 
 
@@ -217,7 +217,7 @@ def check_connection() -> bool:
         missing = [t for t in EXPECTED_TABLES if t not in found]
         if missing:
             log.error("Нет таблиц: %s. Выполнен ли schema.sql? Схема сейчас %r (DB_SCHEMA): она должна "
-                      "совпадать со схемой, где schema.sql создал таблицы (public или credit).",
+                      "совпадать со схемой, где schema.sql создал таблицы (по умолчанию credit).",
                       ", ".join(missing), schema)
             return False
         log.info("Все %d таблиц на месте", len(EXPECTED_TABLES))
@@ -467,7 +467,7 @@ def transaction_demo(commit: bool = False) -> None:
     print(f"Режим: {'COMMIT' if commit else 'dry run (ROLLBACK)'}")
     demo, before = _demo_client(), _count("client")
     new_id = register_client(demo, commit=commit)
-    print(f"1. Успех: client_id={new_id}; строк в client: {before} на {_count('client')}")
+    print(f"1. Успех: client_id={new_id}; строк в client: {before} -> {_count('client')}")
 
     with read_connection() as conn, conn.cursor() as cur:
         cur.execute("SELECT passport_no FROM client_personal LIMIT 1")
@@ -478,7 +478,7 @@ def transaction_demo(commit: bool = False) -> None:
         try:
             register_client(dup)
         except DbError as e:
-            print(f"2. Дубликат паспорта отклонён ({e}); строк в client: {b} на {_count('client')}")
+            print(f"2. Дубликат паспорта отклонён ({e}); строк в client: {b} -> {_count('client')}")
 
     bad = _demo_client()
     bad["net_profit"] = bad["revenue"] + Decimal("1")
@@ -486,15 +486,33 @@ def transaction_demo(commit: bool = False) -> None:
     try:
         register_client(bad)
     except DbError as e:
-        print(f"3. Прибыль > выручки отклонена ({e}); строк: {b} на {(_count('client'), _count('client_personal'))}")
+        print(f"3. Прибыль > выручки отклонена ({e}); строк: {b} -> {(_count('client'), _count('client_personal'))}")
 
+    # 4. UPDATE. При COMMIT обновляется клиент из шага 1. В dry run он уже откатан,
+    # поэтому берётся любая существующая строка финансов: обновление выполняется
+    # внутри транзакции и откатывается, а проверка ниже показывает, что данные не изменились.
     if commit:
-        row = update_client_financials(new_id, demo["fiscal_year"], demo["revenue"] * Decimal("1.10"), demo["net_profit"], commit=True)
-        print(f"4. UPDATE выполнен: новая выручка = {row['revenue']}")
-        try:
-            update_client_financials(new_id, demo["fiscal_year"], Decimal("100"), Decimal("200"))
-        except DbError as e:
-            print(f"   Некорректный UPDATE откатан: {e}")
+        target = (new_id, demo["fiscal_year"], demo["revenue"], demo["net_profit"])
+    else:
+        with read_connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT client_id, fiscal_year, revenue, net_profit FROM client_financials LIMIT 1")
+            target = cur.fetchone()
+    if not target:
+        print("4. UPDATE пропущен: в client_financials нет строк для демонстрации")
+        return
+    cid, year, revenue, profit = target
+    row = update_client_financials(cid, year, revenue * Decimal("1.10"), profit, commit=commit)
+    if commit:
+        print(f"4. UPDATE выполнен и сохранён: выручка клиента {cid} {revenue} -> {row['revenue']}")
+    else:
+        print(f"4. UPDATE выполнен в транзакции и откатан (dry run): выручка клиента {cid} {revenue} -> {row['revenue']}")
+        with read_connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT revenue FROM client_financials WHERE client_id = %s AND fiscal_year = %s", (cid, year))
+            print(f"   После отката в БД: выручка = {cur.fetchone()[0]} (не изменилась)")
+    try:
+        update_client_financials(cid, year, Decimal("100"), Decimal("200"), commit=False)
+    except DbError as e:
+        print(f"   Некорректный UPDATE (прибыль > выручки) откатан: {e}")
 
 
 # =====================================================================
@@ -516,7 +534,7 @@ def refresh_mart() -> str:
                     psycopg.errors.ObjectNotInPrerequisiteState):
                 continue
     raise DbError(f"Не удалось обновить витрину {MART_NAME}: нужна функция fn_refresh_borrower_risk "
-                  "от администратора (docs/stage6_dependencies.md) или права владельца витрины.")
+                  "от администратора (access_matrix 2.4) или права владельца витрины.")
 
 
 def export_mart(csv_path: Path | None = None, refresh: bool = False) -> tuple[pd.DataFrame, Path]:
@@ -984,10 +1002,14 @@ def quality_report(tables: list[str] | None = None, out_path: Path | None = None
             if table not in targets:
                 continue
             key_sql = sql.SQL(", ").join(map(sql.Identifier, cols))
+            # GROUP BY склеивает все NULL в одну группу: у платежей по прошлым кредитам
+            # contract_id = NULL, у платежей по договорам prev_application_id = NULL.
+            # Строки с NULL в любом столбце ключа в проверке дублей не участвуют.
+            not_null = sql.SQL(" AND ").join(sql.SQL("{} IS NOT NULL").format(sql.Identifier(c)) for c in cols)
             item = f"({','.join(cols)}) {note}"
             try:
-                dups = run(cur, conn, sql.SQL("SELECT count(*) FROM (SELECT 1 FROM {} GROUP BY {} "
-                                              "HAVING count(*) > 1) d").format(_table_ident(table), key_sql))
+                dups = run(cur, conn, sql.SQL("SELECT count(*) FROM (SELECT 1 FROM {} WHERE {} GROUP BY {} "
+                                              "HAVING count(*) > 1) d").format(_table_ident(table), not_null, key_sql))
                 add("dups", table, item, dups, "OK" if dups == 0 else ("FAIL" if sev == "error" else "WARN"))
             except psycopg.Error as e:
                 add("dups", table, item, None, _quality_status(e))
